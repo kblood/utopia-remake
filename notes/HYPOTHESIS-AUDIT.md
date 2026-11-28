@@ -167,7 +167,7 @@ Class B (needs a capture or other hardware/memory maps):
 
 Class N (not an open claim about the original):
 
-- `REVIEW-PLAN.md:27` summary of this audit; `formats/capture-harness.md:204` list of untested harness paths; `formats/music.md:20` provenance sentence; `formats/music.md:26` heading qualifier.
+- `REVIEW-PLAN.md:27,29` summaries of this audit; `formats/capture-harness.md:204` list of untested harness paths; `formats/music.md:20` provenance sentence; `formats/music.md:26` heading qualifier.
 
 ## Findings that need an owner (not changed here)
 
