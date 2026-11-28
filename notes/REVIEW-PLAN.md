@@ -25,8 +25,9 @@ Started 2026-11-28, after an Opus review of the whole repository. Findings that 
 - **Snapshot comparison:** three tutorial captures from the running original (Copperline 1.0.1) match the remake on every compared byte, including 1,034 changed bytes over 1,120 passes. The colony was idle: object records, flags, map and entity lists never changed, so construction, units, enemies and player input are NOT covered. Next capture needs real activity (a building, a moved tank, an invasion); the harness cannot script those yet.
 - **Audio:** the first Paula-level comparison found five divergences. Four were fixed in `src/audio/modplayer.ts` (4-byte sample-start clear, 49.92 Hz tempo, 5-tick lead-in, note-delay reload). Open decisions: the arpeggio (the original reads an absolute address `$12`, which holds fill bytes under WHDLoad, so it plays period 0 on upper ticks; the remake plays a textbook arpeggio) and stereo separation (remake 0.5, Paula hard-pans). Browser output path, LED filter and effects beyond the button click are uncompared.
 - **Hypothesis audit:** only 6 of 150 claims were settleable statically; 44 need a capture. See `notes/HYPOTHESIS-AUDIT.md`.
-- **Open item:** `test/original-rng-tutorial.mjs` fails 6 of 21 on the new captures (it expects the draw values of the 2026-11-12 run; the seed-chain checks pass). Not investigated beyond that attribution.
-- **Remake gaps found by the audit, not fixed:** the original opens a blocking dialog when the message log is full (`addLog` clears silently); the original draws no frame around the demolish button (`controls.ts:446` does); misleading "solar phase" names mean turret direction.
+- **Tutorial random-number test:** the 6 failures were run-specific constants from the 2026-11-12 run, not a model bug; the test is split into run-independent checks and an optional reference-run section (16 of 16 pass on the new capture).
+- **Fixed after the audit (2026-11-28):** the demolish-mode button frame is gone (static trace); the log-full blocking dialog is implemented and wired (static trace; appearance and the timer/ordering gaps are HYPOTHESIS); turret-direction names and the wrong `$144BB` comments corrected; stale notes reconciled.
+- **Still open:** arpeggio and stereo-separation decisions; a capture with real activity; Disk.4 save-while-pending was not separately tested.
 
 ## Decisions
 

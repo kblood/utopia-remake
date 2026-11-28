@@ -36,9 +36,13 @@ const TILE_FUEL = 0x3e;
 const TILE_MARKER = 0x7f;
 
 /**
- * Solar-phase stream state of a world that has no saved stream (World.fromSnapshot, and a restored save without
+ * Stream state of a world that has no saved stream (World.fromSnapshot, and a restored save without
  * `world.solarPhaseRng`: versions 2-3 and version-less slots). Fixed, never host-random, so loading the same slot always
  * continues the same stream.
+ *
+ * Naming: the stream (historically "solar phase") supplies the TURN DIRECTION of a gun turret. Tiles `$0F`/`$1F` are the
+ * gun turrets, and their record byte +6 is the direction (1 or `$FF`); see notes/HYPOTHESIS-AUDIT.md and
+ * notes/HANDOFF-2026-11-13-solar-phase.md section 6. The names are kept for the public API and the saved key.
  */
 export const FIXED_SOLAR_PHASE_STATE = 0;
 
@@ -57,9 +61,12 @@ export interface WorldSnapshot {
 
 /** Optional fresh-world inputs used by deterministic trace replay; omitted in normal play. */
 export interface WorldOptions {
-  /** Seed for the remake's solar-phase stream, including phases requested after initial map construction. */
+  /** Seed for the remake's turn-direction stream (named "solar phase" historically), including draws requested after initial map construction. */
   readonly solarPhaseSeed?: number;
-  /** One-shot override for solar phases consumed while `$6D78` builds records; called before the first map pass. */
+  /**
+   * One-shot override for the turret turn-direction draws (named "solar phase" historically) consumed while `$6D78` builds
+   * records (the tiles `$0F`/`$1F` +6 byte); called before the first map pass.
+   */
   readonly startupSolarPhase?: () => boolean;
 }
 
@@ -67,8 +74,12 @@ export interface WorldOptions {
 const FROM_SNAPSHOT: unique symbol = Symbol("World.fromSnapshot");
 
 export class World {
-  /** Remake-only approximation for the original's beam-position solar phase bit. Saved separately from Sim RNG. */
-  private readonly solarPhaseRng: SeededRng;
+  /**
+   * Remake-only approximation of the turret turn direction (record +6 of tiles `$0F`/`$1F`; the historical name "solar phase" is
+   * kept in the public methods and in the saved key `world.solarPhaseRng`). Its draws come from the beam-position bit `$2E00`
+   * in the original. Saved separately from Sim RNG.
+   */
+  private readonly turnDirectionRng: SeededRng;
   readonly cells: Uint16Array;
   readonly objects = new Uint8Array(OBJECT_SLOTS * OBJECT_SIZE);
   /**
@@ -89,7 +100,7 @@ export class World {
    * stay in `cells` with their own 100-wide indexing.
    */
   readonly cellFlags: Uint8Array;
-  private readonly startupSolarPhase: (() => boolean) | undefined;
+  private readonly startupTurnDirection: (() => boolean) | undefined;
 
   constructor(state: GameState, cells: Uint16Array, options?: WorldOptions);
   /** Internal: adopts validated saved data; use World.fromSnapshot. */
@@ -107,8 +118,8 @@ export class World {
       throw new RangeError("World: solarPhaseSeed must be an unsigned 32-bit integer");
     }
     // A snapshot/restored world must not consume host randomness while a load is being prepared.
-    this.solarPhaseRng = createRng(marker === FROM_SNAPSHOT ? FIXED_SOLAR_PHASE_STATE : seed ?? Math.floor(Math.random() * 0x1_0000_0000));
-    this.startupSolarPhase = options?.startupSolarPhase;
+    this.turnDirectionRng = createRng(marker === FROM_SNAPSHOT ? FIXED_SOLAR_PHASE_STATE : seed ?? Math.floor(Math.random() * 0x1_0000_0000));
+    this.startupTurnDirection = options?.startupSolarPhase;
     this.cells = cells.slice();
     if (marker === FROM_SNAPSHOT && saved) {
       // Adopt as stored: no buildObjects, no solar-tile normalisation, no random phases, no type
@@ -123,19 +134,23 @@ export class World {
     }
   }
 
-  /** Current serializable state for future solar-building phase rolls. */
+  /** Current serializable state of the turret turn-direction stream (saved as `world.solarPhaseRng`). */
   get solarPhaseRngState(): number {
-    return this.solarPhaseRng.getState();
+    return this.turnDirectionRng.getState();
   }
 
-  /** Restore the remake's solar phase stream; callers validate before committing a session. */
+  /** Restore the turn-direction stream; callers validate before committing a session. */
   restoreSolarPhaseRngState(value: number): void {
-    this.solarPhaseRng.setState(value);
+    this.turnDirectionRng.setState(value);
   }
 
-  /** $2E00 is approximated by a separate serializable random stream, not the Sim RNG. */
+  /**
+   * Next turret turn direction (record +6 of tiles `$0F`/`$1F`): true is `$FF` in World's own record write, false is 1. The name is
+   * historical. $2E00 is approximated by a separate serializable random stream, not the Sim RNG. (construction.ts writes the
+   * completion phase with the opposite mapping; that is the existing behaviour, not changed here.)
+   */
   nextSolarPhase(): boolean {
-    return this.solarPhaseRng(2) === 0;
+    return this.turnDirectionRng(2) === 0;
   }
 
   /**
@@ -242,12 +257,12 @@ export class World {
         if (tile === TILE_MINE) this.objects[at + 6] = this.countFlag(x, y, FLAG_RICHNESS);
         if (tile === TILE_FUEL) this.objects[at + 6] = this.countFlag(x, y, FLAG_FUEL);
         if (tile === 0x0f || tile === 0x1f) {
-          // Solar-type tiles: the map cell is normalised and the record gets a beam-phase approximation.
+          // Gun-turret tiles ($0F/$1F): the map cell is normalised and record +6 (turn direction) gets a beam-bit approximation.
           view.setUint16(at, tile);
           this.cells[y * MAP_WIDTH + x] = (this.cell(x, y) & CELL_FLAGS) | (this.cell(x, y) & 0x300) | tile;
           this.objects[at + 2] = 0;
           this.objects[at + 7] = 0;
-          const phase = this.startupSolarPhase ? this.startupSolarPhase() : this.nextSolarPhase();
+          const phase = this.startupTurnDirection ? this.startupTurnDirection() : this.nextSolarPhase();
           this.objects[at + 6] = phase ? 0xff : 1;
         }
         s.setWord(t + T.total, s.word(t + T.total) + 1);

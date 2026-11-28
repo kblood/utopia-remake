@@ -335,11 +335,11 @@ tick or RNG step runs; the state is written and the frame drawn once.
 - **Right panel, part 1: the build-mode marker (fixed).** `Controls.draw` drew a 1-pixel yellow frame (`COLOR.highlight`) around the build
   button (272, 63) in build mode (`mode === "build"`), added in commit ffdfe82 with no trace behind it and no note. Both build-mode frames
   show the plain button there: E (menu closed, after placement) and D (`snap-D-before-placement.png`, build mode, no site). The frame would
-  cost 60 pixels in that box (E: 60 mismatches; the other nine boxes 32 each). **Changed:** build mode now draws no marker; demolish mode
-  keeps its frame. Static 2026-11-28: the original draws no such frame: `$15ECA` clears the mode-icon area (`$6ACE`) and draws tile `$3A` there (`$6B10`) only, the pressed button's flip is undone by `$57FA` (`$15A94`) before the dispatch, and none of the readers of `$14591` draws in the button column. The remake's demolish frame (`controls.ts`, `Controls.draw`) therefore has no counterpart in the original; no capture of demolish mode exists, and the renderer was not changed. Effect on the E frame: build box 60 to
-  32; right panel 348 to 320; full frame 413 to 385. On D the right panel goes 348 to 320 the same way. Test:
+  cost 60 pixels in that box (E: 60 mismatches; the other nine boxes 32 each). **Changed:** build mode now draws no marker, and (2026-11-28) demolish mode
+  draws none either. Static 2026-11-28 (Disk.1 disassembly, re-read for the demolish change): the original draws no such frame: `$15ECA` sets `$14591` = 3, `jsr $6ACE` clears the mode-icon area, clears `$142B2/$142B6`, and `jsr $6B10` draws tile `$3A` there (`$6B10` calls `$6A22` at (272, 52) with `$160FA`/`$16116`; no other drawing call is in `$15ECA`), the pressed button's flip is undone by `$57FA` (`$15A94`) before the dispatch, and none of the readers of `$14591` draws in the button column. No capture of demolish mode exists, so this rests on the trace alone. The remake's `Controls.draw` no longer draws a demolish frame (its helper is removed). Effect on the E frame: build box 60 to
+  32; right panel 348 to 320; full frame 413 to 385. On D the right panel goes 348 to 320 the same way. Tests:
   `test/command-buttons.mjs`, "build mode: the build button (272, 63) is drawn with no marker frame" (the pre-fix build fails with 60
-  pixels differing; the demolish frame check still expects 60).
+  pixels differing) and "demolish mode: the demolish button (272, 82) is drawn with no frame" (the pre-fix build fails with 60).
   Scope: two frames of one run, closed menu only. Whether the original shows any frame with the build menu open was not observed; the
   remake now draws none in that state too.
 - **Right panel, part 2: the command-button ring (320 pixels; EXPLAINED 2026-11-11 by static trace, pixels not re-captured).**

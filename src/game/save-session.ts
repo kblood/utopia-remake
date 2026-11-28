@@ -211,6 +211,8 @@ export interface SessionSave {
   cells: Uint16Array;
   cellFlags: Uint8Array;
   objects: Uint8Array;
+  // `solarPhaseRng` is the saved key of the turret turn-direction stream (record +6 of tiles $0F/$1F); the historical name is kept
+  // so saves stay compatible.
   world: { objectCount: number; solarPhaseRng: number | null };
   sim: SavedSim;
   loop: { vblPerPass: number; vbls: number; passes: number; phase: number; immediatePass: boolean };
@@ -752,7 +754,7 @@ function buildShip(s: SavedShip): { record: FleetRecord; extra: ShipExtraState |
  *
  * Replaced: state image, map words, flag bytes, object records and count, tank / enemy / ship slots (holes kept) and
  * ship extras, the raw +$16 pointer of every enemy slot (free ones too), legacy gun-countdown field and remembered launch target, pass clock, loop position, system flags, pause, queued day,
- * warning lights, alien / meteor / spawner, fuel warning, solar phase RNG, markers, the 30 effect slots (new Effect objects, slot numbers and holes kept, assumption flag),
+ * warning lights, alien / meteor / spawner, fuel warning, the turn-direction stream (saved as `world.solarPhaseRng`), markers, the 30 effect slots (new Effect objects, slot numbers and holes kept, assumption flag),
  * view origin, RNG counters (when saved). Emptied: the
  * Sim message and event queues and a pending offer (a save holds none). Left alone: callbacks, sprites, tiles, the message
  * log, UI modes, the untagged `ObjectLayer.extra` list and everything that is not gameplay state. A `null` section of the save empties its target (effects too).

@@ -13,6 +13,7 @@ import { loadMap, loadTileSet, readScenarioRecords, type ScenarioRecord } from "
 import type { Screen } from "../gfx/screen.js";
 import { loadSprites } from "../data/sprites.js";
 import { AnnounceScene } from "./announce.js";
+import { LogFullScene } from "./log-full.js";
 import { SFX, type Sfx } from "../audio/sfx.js";
 import { OfferScene } from "./offer.js";
 import { createScreen, reportRefusal, type ScreenKind, type ScreenScene } from "./screens/index.js";
@@ -40,7 +41,7 @@ import { World, type WorldOptions } from "./world.js";
 // stage reads as "expansion memory detected" (boot-stages.ts). The profile this engine recognises is that one.
 const WHDLOAD_EXPANSION_MEMORY = true;
 
-type Stage = "intro" | "language" | "boot" | "scenario" | "map" | "disk" | "remake" | "save" | "load" | "announce" | "offer" | "screen" | "d4slot" | "d4scenario" | "d4error" | "sloterror";
+type Stage = "intro" | "language" | "boot" | "scenario" | "map" | "disk" | "remake" | "save" | "load" | "announce" | "logfull" | "offer" | "screen" | "d4slot" | "d4scenario" | "d4error" | "sloterror";
 
 /** REMAKE ONLY: the EXIT row of the save and load pages (icon 5, `$802C`). It follows the slot rows, so its index is `SAVE_SLOTS`. */
 const PAGE_EXIT_LABEL = "EXIT";
@@ -223,6 +224,11 @@ export class Game {
   // Announcements the sim queued, in its order: the original's `$E770` calls block one after the other, so the remake shows them one
   // dialog at a time and does not drop the later ones.
   private announcements: number[] = [];
+  // The log-full dialog ($C4EC, game-text.md section 5 step 4) over the frozen map frame, open while the map's log has a message
+  // that waits for it (`MapScene.logFullPending`). `logFullRequested` is set by `Messages.onLogFull` during a map update (a pass
+  // splice or a poll post); the next dialog check opens the dialog only if the message still waits.
+  private logFull: LogFullScene | null = null;
+  private logFullRequested = false;
   private offer: OfferScene | null = null;
   private window: ScreenScene | null = null;
   private frozen: Uint8Array | null = null;
@@ -321,6 +327,7 @@ export class Game {
     if (this.stage === "intro") return this.intro.screen;
     if (this.stage === "language") return this.language!.screen;
     if (this.stage === "boot") return this.boot!.screen;
+    if (this.stage === "logfull") return this.logFull!.screen;
     if (this.announce) return this.announce.screen;
     if ((this.stage === "disk" || this.stage === "scenario") && this.diskMenu) return this.diskMenu.screen;
     if (this.menu) return this.menu.screen;
@@ -477,9 +484,14 @@ export class Game {
     this.heldPrompt = 0;
     this.scenario = index;
     this.map = map;
+    map.onLogFull = () => {
+      this.logFullRequested = true;
+    };
     this.disk4Session = disk4; // a new game or a remake load is not a Disk.4 continuation
     this.announce = null;
     this.announcements = [];
+    this.logFull = null;
+    this.logFullRequested = false;
     this.offer = null;
     this.window = null;
     this.frozen = null;
@@ -519,7 +531,7 @@ export class Game {
    */
   private enterHeldScene(): void {
     const held = this.heldScene!;
-    held.map.sim.leaveDiskMenu(); // `$802C`: the exit of the disk menu; a reset scene has `$144BB` 0 (nothing), a native load keeps its saved count
+    held.map.sim.leaveDiskMenu(); // `$802C`: the exit of the disk menu; a scenario or tutorial reset has `$144BB` 0 (`$866E`, nothing), while a native load or a Disk.4 continuation keeps its saved count (the `$875C` reset model does not touch it)
     // The scenario pick (`$88F0`) and the load (`$8828`) return into the same loop and leave through the same `$802C` `rts`, so the
     // first map pass after EXIT is the same for both. A scenario is armed when it is built (`freshScenario`); a restored load is not,
     // because a save stores no pending pass. Arm the held load here so its EXIT runs that pass too (static trace, game-proper.md).
@@ -1237,8 +1249,17 @@ export class Game {
       case "announce": {
         if (this.announce!.update(input)) {
           this.announce = null;
-          if (this.announcements.length > 0) this.startAnnouncement();
-          else this.returnToMap();
+          // Unchanged from before the log-full dialog: after an announcement only a queued announcement or the map follows; a pending offer opens on the next map update.
+          if (!this.openWaitingDialog(this.map!, false)) this.returnToMap();
+        }
+        break;
+      }
+      case "logfull": {
+        // The map is frozen while the dialog is open (no pass, no timer): `$58F8` returned, so the pending message is applied now.
+        if (this.logFull!.update(input)) {
+          this.logFull = null;
+          this.map!.dismissLogFull();
+          if (!this.openWaitingDialog(this.map!)) this.returnToMap();
         }
         break;
       }
@@ -1363,12 +1384,34 @@ export class Game {
       if (event.kind === "invention") map.announceInvention(event.bit);
       if (event.kind === "announce") this.announcements.push(event.id);
     }
-    if (this.announce === null && this.announcements.length > 0) this.startAnnouncement();
-    if (map.sim.pending && !this.announce && this.stage === "map") {
+    if (this.stage === "map") this.openWaitingDialog(map);
+  }
+
+  /**
+   * Opens the first dialog that waits for the map, in this order: the log-full dialog ($C4EC), then the queued announcements ($E770),
+   * then the offer. Returns false when none waits. The log-full order is HYPOTHESIS: the dialog is raised by the log post of the
+   * update, and the announcements of that update are queued by the sim's events, so the log-full dialog comes first; a log-full
+   * dialog that closes is followed by the same check (case "logfull"), and so is an announcement (case "announce").
+   */
+  private openWaitingDialog(map: MapScene, offers = true): boolean {
+    if (this.logFullRequested && map.logFullPending) {
+      this.logFullRequested = false;
+      this.logFull = new LogFullScene(this.disk1, this.strings!, map.screen, () => this.sfx?.play(SFX.CLICK));
+      this.stage = "logfull";
+      return true;
+    }
+    this.logFullRequested = false;
+    if (this.announcements.length > 0) {
+      this.startAnnouncement();
+      return true;
+    }
+    if (offers && map.sim.pending) {
       this.frozen = map.screen.pixels.slice(); // the frame the dialog covers (restored when it closes, case "offer")
       this.offer = new OfferScene(this.disk1, this.strings!, map.sim.pending.offer);
       this.stage = "offer";
+      return true;
     }
+    return false;
   }
 
   // The next queued announcement ($E770) over the current map frame.

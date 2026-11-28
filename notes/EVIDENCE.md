@@ -147,7 +147,7 @@ Paths are relative to the repository root; note names without a path are in `not
 | Scope | Tier | Backing | What would upgrade it |
 |---|---|---|---|
 | Track locations, selection, start/stop and lifecycle | STATIC-TRACE | `music.md`; `test/music-select.mjs`, `test/game-music.mjs`, `test/boot-music.mjs`, `test/music-pause.mjs` | Capture of the player state in the original |
-| Module replay and mixing | STATIC-TRACE (rules traced in the boot-stage player; the game's own copy is byte-identical on `Disk.1`, boot `$7C940`-`$7DDEB` = game `$15DE`-`$2A89`, rechecked 2026-11-28; `music.md` still words equal behaviour as a HYPOTHESIS). No output comparison result recorded yet | `music.md`, `graphics-and-music-blocks.md`; `test/music.mjs` (synthetic modules, no-NaN rendering) | A recorded result of the register comparison (`audio-verification.md`, stream R6) |
+| Module replay and mixing | STATIC-TRACE (rules traced in the boot-stage player; the game's own copy is byte-identical on `Disk.1`, boot `$7C940`-`$7DDEB` = game `$15DE`-`$2A89`, rechecked 2026-11-28; so both copies run the same code, while each copy's callers and data still differ (`graphics-and-music-blocks.md`). `music.md:33` still carries the HYPOTHESIS label, a wording change owned by the music stream and not made here). No output comparison result recorded yet | `music.md`, `graphics-and-music-blocks.md`; `test/music.mjs` (synthetic modules, no-NaN rendering) | A recorded result of the register comparison (`audio-verification.md`, stream R6) |
 | Audible output in a browser | UNTESTED | No listening test recorded; the browser smoke test only reads the `AudioContext` state | Listening test, recording comparison |
 
 ### Sound effects

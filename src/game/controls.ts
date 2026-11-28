@@ -3,7 +3,6 @@
 // original page/item selection mapping ($B2AA). The menu panel itself is drawn by build-menu.ts from the same
 // page data. Notes: notes/formats/map-rendering.md section 8 and 9, notes/formats/building.md.
 
-import { COLOR } from "../data/gamefont.js";
 import type { GameStrings } from "../data/gamestrings.js";
 import { MAP_HEIGHT, MAP_WIDTH, type Tile } from "../data/scenario.js";
 import type { Screen } from "../gfx/screen.js";
@@ -440,10 +439,11 @@ export class Controls {
       const tile = this.modeTileId();
       if (tile !== null) drawBuilding(screen, this.tiles, tile, MODE_ICON.x, MODE_ICON.bottomRow);
     }
-    // Mode marker: a frame around the demolish command button in demolish mode. Build mode draws no frame: the original's
-    // closed-menu build-mode captures show the plain build button at (272, 63) (building.md, "Construction-site frame
-    // comparison", frames D and E). No original capture of demolish mode exists, so that frame is still unverified.
-    if (this.mode === "demolish") this.frame(screen, BUTTONS[BUTTON.demolish].x, BUTTONS[BUTTON.demolish].y, BUTTON_SIZE, BUTTON_SIZE, COLOR.highlight);
+    // No mode frame in any mode. Build mode: the original's closed-menu captures show the plain build button at (272, 63)
+    // (building.md, "Construction-site frame comparison", frames D and E). Demolish mode: the original draws no frame either
+    // (static trace, Disk.1, 2026-11-28: `$15ECA` sets mode 3, `jsr $6ACE` clears the mode-icon area, clears the selection
+    // and `jsr $6B10` paints tile $3A at (272, 52) only; no reader of `$14591` draws in the button column; building.md,
+    // "Right panel, part 1"). The mode is shown by the icon alone.
     if (!this.menuOpen) return;
 
     this.menu().draw(screen, {
@@ -459,14 +459,4 @@ export class Controls {
     return (this.renderer ??= new BuildMenuRenderer(this.disk, this.strings, this.tiles));
   }
 
-  private frame(screen: Screen, x: number, y: number, w: number, h: number, colour: number): void {
-    for (let i = 0; i < w; i++) {
-      screen.set(x + i, y, colour);
-      screen.set(x + i, y + h - 1, colour);
-    }
-    for (let j = 0; j < h; j++) {
-      screen.set(x, y + j, colour);
-      screen.set(x + w - 1, y + j, colour);
-    }
-  }
 }

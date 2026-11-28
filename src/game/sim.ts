@@ -477,7 +477,10 @@ export class Sim {
 
   /**
    * The disk menu's exit `$802C` (`$8040`, the boot exit): refused while bit 3 (game over) is set. Otherwise, with `$144BB` nonzero, it
-   * runs `$11024` and sets bit 6. A scenario, tutorial or Disk.4 exit reaches it with `$144BB` zeroed by the reset, so it changes nothing.
+   * runs `$11024` and sets bit 6. A scenario or tutorial start zeroes `$144BB` (game-proper.md, tutorial route: `$866E`), so its exit
+   * changes nothing. A Disk.4 continuation does NOT zero it: the reset `$875C`-`$87DA` (disk4-reset.ts) does not touch `$144BB`, and the
+   * byte lies in the saved area B (`$13034`-`$14633`), so the loaded record supplies it and a nonzero count runs `$11024` here
+   * (static trace; the value is not checked against an original run).
    */
   leaveDiskMenu(): void {
     if (this.gameOver) return;

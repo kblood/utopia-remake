@@ -6,8 +6,9 @@
 //                   0..24 (about 25/256, the "one time in ten" bomb gate). The byte depends on the wall-clock
 //                   moment of the read; it is not reproducible.
 //   - `rasterParity` $2E00 reads the beam position at $DFF006 and keeps one bit. $117EE (wave launch) takes the sign
-//                   of its +/-2 entry-count jitter from it; the solar-building phase ($6A8C path, World) reads the
-//                   same routine through its own, older stream (World.nextSolarPhase, saved as `world.solarPhaseRng`).
+//                   of its +/-2 entry-count jitter from it; the turret turn direction (record +6 of tiles $0F/$1F, the
+//                   historical "solar phase" in World: $6A8C path, World.nextSolarPhase) reads the same routine through its
+//                   own, older stream, saved as `world.solarPhaseRng`.
 //
 // APPROXIMATION, not a reproduction: each is a separate seeded 32-bit stream (same mixer as `createRng`) with a fixed
 // default seed, so a given sequence of calls is deterministic and the two never influence each other or the Sim

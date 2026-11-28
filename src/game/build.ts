@@ -69,9 +69,9 @@ export class Builder {
     flagTable: Uint8Array,
     private readonly weights: number[],
     private readonly say: (message: number) => void,
-    phase?: () => boolean,
+    turnDirection?: () => boolean, // gun-turret turn direction source (record +6 of tiles $0F/$1F)
   ) {
-    this.construction = new Construction(world, flagTable, phase);
+    this.construction = new Construction(world, flagTable, turnDirection);
   }
 
   private get s() {

@@ -29,13 +29,14 @@ const WAREHOUSE_CAPACITY = 80000;
 const ONLINE = 0xff; // object record byte +3 of the one online Command Centre
 
 export class Construction {
-  // `flagTable` = the 256 bytes at $16408 (cell flag byte per tile id). `phase` stands in for the
-  // beam position bit read by $2E00 that gives a new solar-type building its phase (1 or $FF).
-  // The default is a remake-only, separately saved PRNG approximation owned by World.
+  // `flagTable` = the 256 bytes at $16408 (cell flag byte per tile id). `turnDirection` stands in for the
+  // beam position bit read by $2E00 that gives a finished gun turret (tiles $0F/$1F) its turn direction, record +6
+  // (1 or $FF). The historical name "solar" is kept in World (nextSolarPhase). The default is a remake-only,
+  // separately saved PRNG approximation owned by World.
   constructor(
     private readonly world: World,
     private readonly flagTable: Uint8Array,
-    private readonly phase: () => boolean = () => world.nextSolarPhase(),
+    private readonly turnDirection: () => boolean = () => world.nextSolarPhase(),
   ) {}
 
   private get s() {
@@ -145,7 +146,7 @@ export class Construction {
     if (tile === TILE_FUEL) o[slot + 6] = this.countFlag(x, y, FLAG_FUEL);
     if (tile === 0x0f || tile === 0x1f) {
       o[slot + 2] = 0;
-      o[slot + 6] = this.phase() ? 1 : 0xff;
+      o[slot + 6] = this.turnDirection() ? 1 : 0xff;
       o[slot + 7] = 0;
     }
     this.writeTiles(tile, x, y, s.byte(t + 1)); // $6A8C: `cmpi.b #1, d1` on the type's first word

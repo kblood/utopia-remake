@@ -177,7 +177,7 @@ second run's `end.clstate` read back identical segments.
 |---|---|
 | `test/original-rng.mjs`, `compat/original-rng` | 65 checks passed: 50 draws, 6 call sites, TOD bytes read at `$2DD6` |
 | same model over all 51 and 43 draws (scratch script) | 0 mismatches of seed, result, D0, chain |
-| `test/original-rng-tutorial.mjs`, `compat/tutorial-rng` | **exit 1**, 15 of 21 pass. The 31 seed links resolve to one TOD byte each and the inferred `$A4` / `$AA` equal the bytes the tape read. The 6 failures are the fixtures of the 2026-11-12 draw values (walk counts, births position, seeds, result) |
+| `test/original-rng-tutorial.mjs`, `compat/tutorial-rng` (`-cached` run, 2026-11-28) | before the split: **exit 1**, 15 of 21 pass. After the split: exit 0, 16 of 16 chain checks (see the paragraph below). The 31 seed links resolve to one TOD byte each and the inferred `$A4` / `$AA` equal the bytes the tape read |
 | `test/map-capture-compare.mjs`, `screenshot:` PNG (716 x 285), pointer parked at (260,100) | passed: map layer 34816/34816, mode icon 736/736, log panel fill 7296/7296 |
 | `loadRawRngRows` (the production comparator's row reader), main tape | 51 rows accepted |
 | `test/invasion-original-compare.mjs`, seven `invasion:` files in a scratch folder with a hand-made manifest and empty tapes | stops at `unsupported-capture [stage]` (no queued wave): manifest and snapshot shape accepted, nothing compared |
@@ -185,6 +185,15 @@ second run's `end.clstate` read back identical segments.
 
 The map result is evidence for that one frame and those regions only. The last two rows are format probes, not
 comparisons.
+
+**Tutorial RNG test, the 6 failures (2026-11-28, `-cached` run).** The failures were run-specific constants, not a model
+mismatch: the new run's births call is hit 30 (not 31) with seed before `$0E50D21E`, and its D2 result is 4 (not 26). The
+walk split is 2 zero and 10 nonzero first draws (the old run: 1 and 11, the same 12 calls). The model reproduces this run's
+births result of 4 from the chain-inferred TOD `$AA`, all 31 links resolve to one TOD byte, and the 22 walk calls agree
+with the traced branch, so the `$2DCC` model was not changed. The test now splits into controls (always), run-independent
+chain checks (only with a capture) and a reference-run section (asserted only when the births seed is the 2026-11-12 one).
+The newest folder `20261128-095935-tutorial` has no `route2-capture.json`, so with `UTOPIA_TUTORIAL_CAPTURE_DIR` set to it
+the test fails as "unusable" by design; point it at the `compat/tutorial-rng` folder of a run that has one.
 
 **Also run:** `boot.py --stop-at disk-menu|tutorial`; `--from disk-menu` with `move`, `click`, `pass`, `date`, `after`,
 `seconds`; `--kickstart` with a plain image; error exits for an unreachable address (`run.json` records

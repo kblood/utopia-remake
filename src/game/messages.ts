@@ -78,6 +78,21 @@ export class Messages {
   // Set by a log clear that paints the pattern fill ($5C9A): the idle expiry and the full wipe ($5B46). A fresh scene starts
   // NOT cleared: `$866E` sets `$14634 = $FFFF`, which the main loop's zero test never clears (game-state.md 3.10). Not saved.
   private cleared = false;
+  // The log-full dialog ($C4EC, game-text.md section 5 step 4). `logFull` holds the lines of the message that waits for the dialog:
+  // the log is not changed until `dismissLogFull()`. `logQueue` holds further messages that need the same dialog, in order.
+  private logFull: number[][] | null = null;
+  private logQueue: number[][][] = [];
+
+  /**
+   * Host hook for the log-full dialog. When a message needs the full-panel path ($5B46), this is called once; the host shows the dialog
+   * and calls `dismissLogFull()` when it is left. Null (the default, and a Messages without a host) wipes the panel at once. The live game sets it per map scene (game.ts enterScene).
+   */
+  onLogFull: (() => void) | null = null;
+
+  /** True while a log-full dialog is pending: the message waits, the log and the log timers are unchanged (HYPOTHESIS, see update()). */
+  get logFullPending(): boolean {
+    return this.logFull !== null;
+  }
 
   /** True once a clear has painted the pattern fill over the panel background. Until then the panel shows the picture. */
   get panelCleared(): boolean {
@@ -155,10 +170,15 @@ export class Messages {
   }
 
   // $5A8C steps 3-4. If the lines fit they are appended. Otherwise the oldest entries that cover the
-  // missing lines are dropped, the survivors move up and lose their protection ($5BDC clears byte +2);
-  // an entry whose protect counter is still running, or running out of entries, wipes the whole panel.
+  // missing lines are dropped, the survivors move up and lose their protection ($5BDC clears byte +2).
+  // A walk that meets a protected entry, or runs off the list before it frees enough lines, goes to $5B46: the
+  // log-full dialog ($C4EC) first, then the wipe and the message at the top (`dismissLogFull`).
   private addLog(lines: number[][]): void {
-    let missing = this.used + lines.length - LOG_LINES;
+    if (this.logFull !== null) {
+      this.logQueue.push(lines); // a dialog is open: this message waits its turn
+      return;
+    }
+    const missing = this.used + lines.length - LOG_LINES;
     if (missing > 0) {
       let dropped = 0;
       let freed = 0;
@@ -166,17 +186,42 @@ export class Messages {
         freed += this.entries[dropped].lines.length;
         dropped++;
       }
-      if (freed >= missing && dropped < this.entries.length) {
-        this.entries.splice(0, dropped);
-        for (const e of this.entries) e.protect = 0;
-      } else {
-        this.entries = []; // $5B46: the panel is cleared and the message starts at the top
-        this.cleared = true;
+      if (freed < missing) {
+        // $5B46 (game-text.md section 5 step 4). The dialog is a remake hook; without a host it wipes at once.
+        if (this.onLogFull) {
+          this.logFull = lines;
+          this.onLogFull();
+          return;
+        }
+        this.wipeAndInsert(lines);
+        return;
       }
-      missing = 0;
+      this.entries.splice(0, dropped);
+      for (const e of this.entries) e.protect = 0;
+      if (this.entries.length === 0) this.cleared = true; // the walk dropped every entry: the same three-row fill as the wipe
     }
     this.entries.push({ lines, protect: LOG_PROTECT_DAYS });
     this.logIdle = LOG_IDLE_FRAMES;
+  }
+
+  // $5B46 after the dialog: the panel is cleared and the message starts at the top (protect 10, idle timer 500).
+  private wipeAndInsert(lines: number[][]): void {
+    this.entries = [];
+    this.cleared = true;
+    this.entries.push({ lines, protect: LOG_PROTECT_DAYS });
+    this.logIdle = LOG_IDLE_FRAMES;
+  }
+
+  /**
+   * The log-full dialog was left ($58F8 returned): the pending message wipes the panel and starts at the top, then the queued
+   * messages that need the dialog are added in order (each may open the dialog again). Nothing happens without a pending dialog.
+   */
+  dismissLogFull(): void {
+    const lines = this.logFull;
+    if (lines === null) return;
+    this.logFull = null;
+    this.wipeAndInsert(lines);
+    while (this.logQueue.length > 0 && this.logFull === null) this.addLog(this.logQueue.shift()!);
   }
 
   // $9A36: once per game day the protect counters of the log entries count down.
@@ -200,6 +245,9 @@ export class Messages {
    * the next completed pass (the main-loop check `$15850`, see map.ts).
    */
   update(): boolean {
+    // HYPOTHESIS (game-text.md section 5, gap): the original's VBL keeps the timers running during the dialog. The remake freezes
+    // them while the dialog is pending, as the announcement dialog freezes the map (announce.ts): no tick, no expiry, no clear.
+    if (this.logFull !== null) return false;
     let expired = false;
     if (this.lineHeld) this.lineHeld = false;
     else if (this.lineLeft > 0 && --this.lineLeft === 0) {

@@ -67,7 +67,7 @@ streams since). A line is counted once; a line with two matched words counts as 
 | `formats/game-proper.md:124` | First-frame alignment and runtime parity of the traced loop order. | Frame capture. |
 | `formats/game-proper.md:298` | Original runtime fidelity of the restore preparation. | Load in the original and compare. |
 | `formats/game-proper.md:306` | Saved ship mode / next / turn bytes and missile bytes behave after load as in a live game. | Load in the original and compare passes. |
-| `formats/game-proper.md:310` | Full-fidelity restore, post-load initialisation, untraced record states. | Needs comparison with the original. Two sub-items are not capture-only: "stale freed-enemy-record bytes" is settled by enemies.md 3e (no free-record byte other than +0..+2 is read; wording here is stale); missile modes outside 1/2/4 could be settled statically (launch writes 4, `$4408` writes 1 and 2; other writers of +9 were not excluded). |
+| `formats/game-proper.md:310` | Full-fidelity restore, post-load initialisation, untraced record states. | Needs comparison with the original. Two sub-items are not capture-only: "stale freed-enemy-record bytes" is settled by enemies.md 3e (no free-record byte other than +0..+2 is read; wording corrected 2026-11-28); missile modes outside 1/2/4 could be settled statically (launch writes 4, `$4408` writes 1 and 2; other writers of +9 were not excluded). |
 | `formats/game-state.md:441` | Raster parity of the turret turn-direction roll in a live start-up. | Capture with raster position. |
 | `formats/graphics-and-music-blocks.md:45` | The linear register-to-level mapping of the display. | Measurement of the real or emulated video output. |
 | `formats/graphics-and-music-blocks.md:50` | Nominal 68000 cycle figures recalled from memory. | A timing table or a cycle-exact capture; the image cannot supply it. |
@@ -92,8 +92,8 @@ streams since). A line is counted once; a line with two matched words counts as 
 
 | Claim lines | Claim | Basis / what would settle it |
 |---|---|---|
-| `ARCHITECTURE.md:94` | The boot apparition call's reading of a loaded state is an unverified edge. | game-proper.md "Static boot-tail trace": disk menu `$7E52`, then `$15EF0`, then `$11476` once per launch, so it reads whatever the first menu exit left. Owner may reword. |
-| `EVIDENCE.md:150` | music.md words equal player behaviour as a HYPOTHESIS. | Same line records the byte identity; resolves when music.md:33 is updated. |
+| `ARCHITECTURE.md:94` | The boot apparition call's reading of a loaded state is an unverified edge. | game-proper.md "Static boot-tail trace": disk menu `$7E52`, then `$15EF0`, then `$11476` once per launch, so it reads whatever the first menu exit left. Reworded 2026-11-28; no emulator run with a loaded state. |
+| `EVIDENCE.md:150` | music.md words equal player behaviour as a HYPOTHESIS. | EVIDENCE.md reworded 2026-11-28 (byte identity recorded); the music.md:33 label is owned by the music stream. |
 | `HANDOFF-2026-11-10.md:91` | Real-time title-word flash period unmeasured. | game-text.md now cites the measurement. map-rendering.md "Main-loop timing": 4 or 5 VBL per pass observed in Copperline 1.0.1 (A1200, 68020) only; other machines are not measured. |
 | `HANDOFF-2026-11-13-eclipse-parity.md:68` | v10 parity-0 assumption: map parity equals bit 6; carry through tail and Disk.4 paths. | STATIC 2026-11-28, same note ("Added by static trace") and weekly-transition section 5. No emulator run. |
 | `HANDOFF-2026-11-13-line-expiry.md:64` | Original open point about row 159 and the strip source. | Resolved; the line cites row159-erase and game-text.md "Strip source". |
@@ -111,8 +111,8 @@ streams since). A line is counted once; a line with two matched words counts as 
 | `formats/ship-control.md:120` | Missile start direction 0 used as a hypothesis. | The line records the trace to 8. |
 | `formats/ship-control.md:163` | Sprite entry origin and frames-per-pass rate unverified. | Origin (left edge, bottom row): map-rendering.md 7.3. Rate: map-rendering.md "Main-loop timing": 4 or 5 VBL per pass observed in Copperline 1.0.1 (A1200, 68020) only; other machines are not measured. |
 | `formats/sim-port.md:45` | Crime formula was H. | The row records it as read from code. |
-| `formats/sim-port.md:116` | The warning-light blink is 25 Hz (one pass per PAL frame). | Contradicted for the observed setup (sentence added under the claim, label kept). The half-pass-rate toggle is traced. map-rendering.md "Main-loop timing": 4 or 5 VBL per pass observed in Copperline 1.0.1 (A1200, 68020) only; other machines are not measured. |
-| `formats/sim-port.md:283` | Same-cell draw order and artwork parity untraced. | Draw order: map-rendering.md 7.2b / 7.4 (wording here is stale). Artwork parity stays a capture item (map-rendering.md:165). |
+| `formats/sim-port.md:116` | The warning-light blink is 25 Hz (one pass per PAL frame). | Contradicted for the observed setup (line 117 reworded 2026-11-28 with the derived 6.2 / 5.0 Hz figures, label kept). The half-pass-rate toggle is traced. map-rendering.md "Main-loop timing": 4 or 5 VBL per pass observed in Copperline 1.0.1 (A1200, 68020) only; other machines are not measured. |
+| `formats/sim-port.md:283` | Same-cell draw order and artwork parity untraced. | Draw order: map-rendering.md 7.2b / 7.4 (wording corrected 2026-11-28). Artwork parity stays a capture item (map-rendering.md:165). |
 | `formats/sim-port.md:303` | Sign mapping of the spawn jitter. | The line records it as verified; raster timing remains an approximation. |
 
 ## Class N
@@ -152,16 +152,33 @@ note holds the full wording.
 | Orders without a selected pin; lost-units counter for type 17 | ship-control.md | `$DDC0`-`$DDCE`, `$4260`; `$46D2`-`$46F8`, `$4672` |
 | Tank walk-off counters | units.md | `$3C72`, `$14274`/`$14278` |
 
+## Added after the first audit (2026-11-28, later edits by other streams)
+
+Class B (needs a capture or other hardware/memory maps):
+
+| Location | Claim | Why B |
+|---|---|---|
+| `formats/audio-verification.md:105` | `$CCCC` at `$12` is WHDLoad's fill pattern | needs a memory map of that setup |
+| `formats/audio-verification.md:109` | what other setups hold at `$12` and so play | needs a capture on other setups or hardware |
+| `formats/audio-verification.md:149` | the 0.7 ms sub-frame write offsets also explain the unexamined correlation dips | needs per-window 10 ms analysis |
+| `formats/music.md:43` | arpeggio output on other setups | same as `audio-verification.md:109` |
+| `formats/game-text.md:91` | log-full dialog: dialog order when several wait; timers frozen during it; the bit-5 report-screen path `$2E48` | needs a capture of a full log (the static trace leaves the order and timer behaviour open) |
+| `formats/game-text.md:131` | see the row above (same dialog; second mention) | as above |
+
+Class N (not an open claim about the original):
+
+- `REVIEW-PLAN.md:27` summary of this audit; `formats/capture-harness.md:204` list of untested harness paths; `formats/music.md:20` provenance sentence; `formats/music.md:26` heading qualifier.
+
 ## Findings that need an owner (not changed here)
 
-- **Remake gap:** a full message log opens a blocking dialog in the original (`$5B46` -> `$C4EC`); `addLog` in `messages.ts` wipes silently.
-- **Remake gap:** the original draws no frame in demolish mode (`$15ECA`); the remake still draws one (`controls.ts`).
+- **Fixed 2026-11-28 (static trace, appearance not captured):** a full message log with a protected entry opens a blocking dialog in the original (`$5B46` -> `$C4EC`; `game-text.md` section 5 step 4); the remake now opens `LogFullScene` over the frozen map frame.
+- **Fixed 2026-11-28:** the original draws no frame in demolish mode (`$15ECA`, `$6B10`, static trace); `controls.ts` no longer draws one.
 - **Deviations recorded, behaviour unchanged:** the `$F173` order byte after power-on or a Disk.4 load; a button held when a screen
   entry ends; ship orders without a selected pin; a crusher sliding off the map diagonally (unreachable from a scenario start).
 - **Code naming:** the "solar phase" names in `world.ts`, `construction.ts` and the save field mean the turret turn direction. The
   comment in `Sim.leaveDiskMenu` saying the reset zeroes `$144BB` on the Disk.4 path is wrong (the loaded record supplies it).
-- **Not byte-checked:** HANDOFF-2026-11-14-load-return open point 5 says the `game_img` mapping differs at `$8828`; arithmetically it
-  is the same +`$28800` mapping.
-- **Owner edits:** class A rows for `music.md` and `sfx.md`; class C rows for `ARCHITECTURE.md` and `EVIDENCE.md`; stale wording
-  noted in the class C row `sim-port.md:283` and the class B row `game-proper.md:310`; `HANDOFF-2026-11-13-pass-message-timer.md`
+- **Checked and closed 2026-11-28:** HANDOFF-2026-11-14-load-return open point 5 (the `game_img` mapping at `$8828`) is the same
+  +`$28800` mapping; the Disk.1 bytes and `tools/game_dis.py` agree, and the point is closed in the handoff.
+- **Owner edits:** class A rows for `music.md` and `sfx.md` remain open (other streams). Done 2026-11-28: `ARCHITECTURE.md:94`, `EVIDENCE.md:150`,
+  `sim-port.md:116` (25 Hz wording) and `:283`, and the stale freed-record wording of `game-proper.md:310`. `HANDOFF-2026-11-13-pass-message-timer.md`
   and `HANDOFF-2026-11-10.md` predate or omit the Copperline pass-length measurement.

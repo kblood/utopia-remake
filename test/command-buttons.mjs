@@ -259,9 +259,9 @@ const CELL = [128, 30]; // inside the first map diamond (112..143, 24..38)
   check("P key resume: the next button works normally", log.screens.join() === "overview" && !isPaused());
 }
 
-// Mode marker (controls.ts draw). Build mode draws no frame around the build button (272, 63): the original's closed-menu
-// build-mode captures show the plain button (building.md, "Construction-site frame comparison"). Demolish mode keeps its
-// 60-pixel frame around button 2 (272, 82), which has no original capture yet.
+// Mode marker (controls.ts draw). No mode frame in any mode: build mode around the build button (272, 63) is absent in the
+// original's closed-menu captures (building.md, "Construction-site frame comparison"); demolish mode around button 2
+// (272, 82) is absent by the static trace of `$15ECA` (Disk.1, 2026-11-28; building.md, "Right panel, part 1").
 {
   const drawMode = (mode) => {
     const r = rig();
@@ -284,7 +284,15 @@ const CELL = [128, 30]; // inside the first map diamond (112..143, 24..38)
   check("build mode: the build button (272, 63) is drawn with no marker frame", buildBox === 0, `${buildBox} pixels differ`);
   let demolishBox = 0;
   for (let i = 0; i < select.pixels.length; i++) if (inBox(i, 272, 82) && demolish.pixels[i] !== select.pixels[i]) demolishBox++;
-  check("demolish mode: the demolish button (272, 82) keeps its 60-pixel frame", demolishBox === 60, `${demolishBox} pixels differ`);
+  check("demolish mode: the demolish button (272, 82) is drawn with no frame", demolishBox === 0, `${demolishBox} pixels differ`);
+  // Only the mode icon changes in demolish mode (tile $3A at (272, 52), `$6B10`); the command-button column is unchanged.
+  let demolishColumn = 0;
+  for (let i = 0; i < select.pixels.length; i++) {
+    const x = i % 320;
+    const y = (i / 320) | 0;
+    if (x >= 272 && x < 320 && y >= 53 && y < 160 && demolish.pixels[i] !== select.pixels[i]) demolishColumn++;
+  }
+  check("demolish mode: nothing in the command-button column (rows 53..159) differs from select mode", demolishColumn === 0, `${demolishColumn} pixels differ`);
 }
 
 console.log(failed === 0 ? "all command button checks passed" : `${failed} command button check(s) FAILED`);

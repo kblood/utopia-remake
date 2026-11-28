@@ -516,6 +516,25 @@ export class MapScene {
     this.messages.push(readInventionText(this.disk, bit));
   }
 
+  /**
+   * Host hook for the log-full dialog ($C4EC, `Messages.onLogFull`): called when a log post needs it, during this scene's update (a pass
+   * splice or a poll post). The game sets it when it enters the scene and opens `LogFullScene` after the update.
+   */
+  set onLogFull(hook: (() => void) | null) {
+    this.messages.onLogFull = hook;
+  }
+
+  /** True while a log message waits for the log-full dialog: the message is not in the log yet (`Messages.logFullPending`). */
+  get logFullPending(): boolean {
+    return this.messages.logFullPending;
+  }
+
+  /** The log-full dialog was left: the pending message wipes the panel and starts at the top; the band is repainted (no pass runs). */
+  dismissLogFull(): void {
+    this.messages.dismissLogFull();
+    this.presentMessageBand();
+  }
+
   // Keyboard ($15B4A): P and space toggle the pause ($156A9 bit 2). `$15C02` tests-and-sets the bit: entering the pause
   // presses the inverted pause button through `$5756` (`$15C34`, id 4 click); leaving it runs `$159FC` + the silent release `$57FA`.
   private key(key: string, input: Input): void {

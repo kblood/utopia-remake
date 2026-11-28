@@ -1,34 +1,33 @@
-// Capture-backed check of the original random routine `$2DCC` (src/game/original-rng.ts) against the tutorial first-pass
-// capture of 2026-11-12 (notes/formats/game-proper.md, "Births draw observed"). Run after `npm run build`.
+// Capture-backed check of the original random routine `$2DCC` (src/game/original-rng.ts) against Copperline captures of the
+// tutorial. Run after `npm run build`.
 //
-// Scope, kept separate on purpose:
-//   1. BIRTHS FIXTURE (always runs; numbers only): the births call `$9BCC` -> `$9BD2` of that capture: D0 = D2 = 30, seed before
-//      $A9851FE5, seed after $51DE46DF, observed D2 result 26. The result is COMPUTED by the model; the observed 26 is only compared.
-//      The capture records no TOD byte, so the TOD is found by searching the 256 byte values for the one that reproduces the
-//      observed seed. The fixture pins that inferred byte ($E1), labelled as an inference.
-//   2. CHAIN (optional; set UTOPIA_TUTORIAL_CAPTURE_DIR to the capture folder that holds route2-capture.json, or its out/): the
-//      32 recorded `$2DCC` entries (D0, D2 at entry, frame, return address, seed before). Every seed-to-seed link (31) must be
-//      reproduced by exactly one TOD byte. Calls in the same frame share one byte, and the two frames differ by the frame count
-//      (6 frames, $DB then $E1). The TOD bytes are INFERRED, not observed: the capture does not record TOD, and the one-step-per-
-//      frame pattern rests on one pair of frames. A set-but-unusable path fails; an unset variable skips only this section.
-//   3. CONTROLS: changing the TOD byte changes the births seed, and a seed that is not on the chain yields no TOD byte.
+// Three sections, kept separate on purpose:
+//   1. CONTROLS (always run; synthetic inputs, no capture data): the TOD search and the isolated model behave as specified.
+//   2. CHAIN (optional; set UTOPIA_TUTORIAL_CAPTURE_DIR to a folder holding route2-capture.json, or its out/ or compat/tutorial-rng/):
+//      run-independent assertions for ANY tutorial route2 capture. The 32 recorded `$2DCC` entries (D0, D2 at entry, frame, return
+//      address, seed before) must form one seed chain: each of the 31 links is reproduced by exactly one TOD byte. The model's result
+//      for the births call ($9BCC -> $9BD2) must equal that capture's own recorded births D2 result, and every result must stay below
+//      its range. The TOD bytes are INFERRED (the capture records no TOD column), so they are derived, not observed.
+//   3. REFERENCE RUN (the 2026-11-12 first pass, notes/formats/game-proper.md "Births draw observed"): constants that belong to that
+//      one run only. They are asserted ONLY when the capture's births call starts from that run's seed; any other capture reports the
+//      section as not applicable, which is not a failure. The 2026-11-12 capture is not in the repo, so these constants were not
+//      re-run here.
 //
 // NOT covered: the TOD source itself (CIA-A `$BFE801` is not modelled in the engine), the D0 of the other call sites, the seed
-// before the first draw of a boot (the tutorial's first recorded seed equals the image default `$BFE0450D`; see the notes), and
-// the game-wide `Sim` (not wired: `Sim` keeps its own generator).
+// before the first draw of a boot, and the game-wide `Sim` (not wired: `Sim` keeps its own generator).
 
 import fs from "node:fs";
 import path from "node:path";
-import { originalRngStep } from "../dist/game/original-rng.js";
+import { originalRngStep, originalRngStep100 } from "../dist/game/original-rng.js";
 
 let failures = 0;
 let checks = 0;
-const eq = (name, got, want) => {
+const show = (v, hex) => (typeof v === "number" && hex ? "0x" + (v >>> 0).toString(16) : JSON.stringify(v));
+const eq = (name, got, want, hex = false) => {
   checks++;
   if (got !== want) {
     failures++;
-    const show = (v) => (typeof v === "number" ? "0x" + (v >>> 0).toString(16) : JSON.stringify(v));
-    console.log(`FAIL ${name}: got ${show(got)}, want ${show(want)}`);
+    console.log(`FAIL ${name}: got ${show(got, hex)}, want ${show(want, hex)}`);
   }
 };
 
@@ -42,21 +41,26 @@ function todBytesForSeed({ d0, range, seed }, seedAfter) {
   return found;
 }
 
-// ---- 1. births fixture (tutorial first pass, one call) -----------------------------------------------------------------------
-const BIRTHS = { d0: 30, range: 30, seedBefore: 0xa9851fe5, seedAfter: 0x51de46df, observedResult: 26, inferredTod: 0xe1 };
+// ---- 1. controls (synthetic inputs; no capture numbers) ---------------------------------------------------------------------
 {
-  const hits = todBytesForSeed({ d0: BIRTHS.d0, range: BIRTHS.range, seed: BIRTHS.seedBefore }, BIRTHS.seedAfter);
-  eq("births: exactly one TOD byte reproduces the observed seed", hits.length, 1);
-  eq("births: the inferred TOD byte", hits[0]?.tod, BIRTHS.inferredTod);
-  eq("births: computed draw equals the observed D2 result", hits[0]?.result, BIRTHS.observedResult);
-  // The result is computed from the explicit inputs; the same call with a different TOD must not reproduce both observations.
-  const other = originalRngStep({ d0: BIRTHS.d0, range: BIRTHS.range, tod: BIRTHS.inferredTod ^ 1, seed: BIRTHS.seedBefore });
-  eq("births: a neighbouring TOD byte does not reproduce the seed", other.seed === BIRTHS.seedAfter, false);
-  // A seed that no TOD byte maps to from the births inputs must yield no candidate (the search is not vacuous).
-  eq("births: a seed off the reachable set yields no TOD byte", todBytesForSeed({ d0: BIRTHS.d0, range: BIRTHS.range, seed: BIRTHS.seedBefore }, BIRTHS.seedAfter ^ 0x1).length, 0);
+  const input = { d0: 30, range: 30, seed: 0x12345678 };
+  const tod = 0xe1;
+  const after = originalRngStep({ ...input, tod }).seed;
+  const hits = todBytesForSeed(input, after);
+  eq("controls: the TOD byte that produced the seed is among the bytes that reproduce it", hits.some((h) => h.tod === tod), true);
+  eq("controls: a neighbouring TOD byte does not reproduce the seed", originalRngStep({ ...input, tod: tod ^ 1 }).seed === after, false);
+  eq("controls: a seed off the reachable set yields no TOD byte", todBytesForSeed(input, (after ^ 1) >>> 0).length, 0);
+  const r = originalRngStep({ ...input, tod }).result;
+  eq("controls: the draw stays below its range", r < input.range, true);
+  eq("controls: the $2DCA default equals the explicit range 100", originalRngStep100({ d0: 30, tod, seed: 0x12345678 }).result, originalRngStep({ d0: 30, range: 100, tod, seed: 0x12345678 }).result);
 }
 
-// ---- 2. optional full chain from the capture folder -------------------------------------------------------------------------
+// ---- 2 and 3. captures ------------------------------------------------------------------------------------------------------
+const REFERENCE = {
+  // 2026-11-12 first pass: births call inputs, seed before/after and D2 result, and the TOD inferred for it.
+  d0: 30, range: 30, seedBefore: 0xa9851fe5, seedAfter: 0x51de46df, observedResult: 26, inferredTod: 0xe1,
+};
+
 const captureEnv = process.env.UTOPIA_TUTORIAL_CAPTURE_DIR;
 if (!captureEnv) {
   console.log("tutorial chain check skipped: UTOPIA_TUTORIAL_CAPTURE_DIR is not set (local Copperline capture folder, optional)");
@@ -65,7 +69,8 @@ if (!captureEnv) {
     const dir = path.resolve(captureEnv);
     let file = path.join(dir, "route2-capture.json");
     if (!fs.existsSync(file)) file = path.join(dir, "out", "route2-capture.json");
-    if (!fs.existsSync(file)) throw new Error("route2-capture.json not found in the folder (or its out/)");
+    if (!fs.existsSync(file)) file = path.join(dir, "compat", "tutorial-rng", "route2-capture.json");
+    if (!fs.existsSync(file)) throw new Error("route2-capture.json not found in the folder (or its out/ or compat/tutorial-rng/)");
     const cap = JSON.parse(fs.readFileSync(file, "utf8"));
     const hits = cap.rng_hits;
     if (!Array.isArray(hits) || hits.length !== 32) throw new Error(`expected 32 rng_hits, found ${Array.isArray(hits) ? hits.length : "none"}`);
@@ -98,29 +103,32 @@ if (!captureEnv) {
     eq("chain: every seed-to-seed link has a TOD byte", unmatched, 0);
     eq("chain: no link has more than one TOD byte", ambiguous, 0);
     eq("chain: 31 links resolved", tods.filter((t) => t.tod !== null).length, rows.length - 1);
-    // Market walk control flow ($A7AE, notes/formats/original-rng-callers.md section 6.4): the first draw ($A7BA, range 4) returns
-    // 0..3; its second draw ($A7CC, range max-min) runs only when the first is nonzero (`tst.b d2` / `beq $A800`). Each draw stays
-    // below its range. Results come from the model with the inferred TOD of each link, so this is a check of the model's output
-    // against the traced branch, not a new TOD observation.
-    {
-      let firstZero = 0, firstNonzero = 0, walkBad = 0;
-      for (let i = 0; i + 1 < rows.length; i++) {
-        if (tods[i].tod === null) continue;
-        const r = originalRngStep({ d0: rows[i].d0, range: rows[i].range, tod: tods[i].tod, seed: rows[i].seed }).result;
-        if (rows[i].ret === 0xa7c0) {
-          if (r > 3) walkBad++;
-          const nextIsSecond = rows[i + 1].ret === 0xa7d2;
-          if (r === 0) firstZero++; else firstNonzero++;
-          if (nextIsSecond !== (r !== 0)) walkBad++;
-        } else if (rows[i].ret === 0xa7d2) {
-          if (r >= rows[i].range) walkBad++;
-        }
-      }
-      eq("chain: market walk draws stay below their ranges and the second draw follows a nonzero first draw", walkBad, 0);
-      eq("chain: market walk: first draws returning 0 (second draw skipped)", firstZero, 1);
-      eq("chain: market walk: first draws returning nonzero (second draw taken)", firstNonzero, 11);
+
+    // Every resolved call: the model's result stays inside its range (a result of 0 for range 0 is the only allowed exception).
+    let outOfRange = 0;
+    const resultOf = (i) => originalRngStep({ d0: rows[i].d0, range: rows[i].range, tod: tods[i].tod, seed: rows[i].seed }).result;
+    for (let i = 0; i + 1 < rows.length; i++) {
+      if (tods[i].tod === null) continue;
+      const r = resultOf(i);
+      if (rows[i].range > 0 ? r >= rows[i].range : r !== 0) outOfRange++;
     }
-    // Calls in one frame share one inferred TOD byte (the capture: frame 14327 for 30 calls, frame 14321 for the first).
+    eq("chain: every model result is below its range", outOfRange, 0);
+
+    // Market walk control flow ($A7AE, notes/formats/original-rng-callers.md section 6.4): the first draw ($A7BA, range 4) returns
+    // 0..3; its second draw ($A7CC, range max-min) runs only when the first is nonzero (`tst.b d2` / `beq $A800`). The counts of
+    // zero and nonzero first draws are run data and are in the reference section; only the branch structure is asserted here.
+    let walkBad = 0;
+    for (let i = 0; i + 1 < rows.length; i++) {
+      if (tods[i].tod === null) continue;
+      const r = resultOf(i);
+      if (rows[i].ret === 0xa7c0) {
+        if (r > 3) walkBad++;
+        if ((rows[i + 1].ret === 0xa7d2) !== (r !== 0)) walkBad++;
+      }
+    }
+    eq("chain: market walk second draw follows exactly the nonzero first draws", walkBad, 0);
+
+    // Calls in one frame share one inferred TOD byte (the TOD is a frame-level input of these calls).
     const byFrame = new Map();
     for (const t of tods) {
       if (t.tod === null) continue;
@@ -128,28 +136,52 @@ if (!captureEnv) {
       byFrame.get(t.frame).add(t.tod);
     }
     eq("chain: calls in one frame share one inferred TOD byte", [...byFrame.values()].every((s) => s.size === 1), true);
-    eq("chain: two frames observed", byFrame.size, 2);
-    // Hypothesis (two frames, one pair): the inferred TOD advances by the frame difference. Recorded as a check, not as a model.
-    const frames = [...byFrame.keys()].sort((a, b) => a - b);
-    const todAt = (f) => [...byFrame.get(f)][0];
-    if (frames.length === 2) {
-      const step = (todAt(frames[1]) - todAt(frames[0]) + 256) & 0xff;
-      eq("chain: inferred TOD step equals the frame step (6 frames, 6 units)", step, (frames[1] - frames[0]) & 0xff);
-      console.log(`chain: inferred TOD $${todAt(frames[0]).toString(16)} at frame ${frames[0]}, $${todAt(frames[1]).toString(16)} at frame ${frames[1]} (inferred; the capture has no TOD column)`);
+
+    // Births call: present exactly once; its model result equals the capture's own recorded births D2 result.
+    const bornIdx = rows.map((r, i) => (r.ret === 0x9bd2 ? i : -1)).filter((i) => i >= 0);
+    eq("chain: births call ($9BD2 return) appears exactly once", bornIdx.length, 1);
+    const births = bornIdx[0] ?? -1;
+    const recordedBirths = cap.births_hits?.[0]?.d2_result;
+    eq("chain: births_hits records one D2 result", typeof recordedBirths, "number");
+    if (births >= 0 && tods[births].tod !== null) {
+      eq("chain: model result of the births call equals the recorded births D2 result", resultOf(births), recordedBirths);
+    } else {
+      eq("chain: births call has a resolved TOD byte", false, true);
     }
-    // The births link must be the last of the chain and agree with the fixture.
-    const births = rows.findIndex((r) => r.ret === 0x9bd2);
-    eq("chain: births call is hit 31 (index 30)", births, 30);
-    eq("chain: births call seed before equals the fixture", rows[births]?.seed, BIRTHS.seedBefore);
-    eq("chain: the call after births starts from the births seed after", rows[births + 1]?.seed, BIRTHS.seedAfter);
-    const observed = cap.births_hits?.[0]?.d2_result;
-    eq("chain: births_hits D2 result equals the fixture", observed, BIRTHS.observedResult);
-    const first = rows[0]?.seed;
-    eq("chain: first recorded seed equals the image default $2EA0 ($BFE0450D)", first, 0xbfe0450d);
-    // The first draw is the boot-exit marker call ($157B8 -> $11476), not event 1: its return is $1148A (call at $11484)
-    // and its range is the marker count $144A6 = 10. Event 1 would first draw roll(100) at $1146A, which the seed link rules out.
-    eq("chain: first draw returns to $1148A (call at $11484 inside $11476)", rows[0]?.ret, 0x1148a);
-    eq("chain: first draw range is the marker count $144A6 (10)", rows[0]?.range, 10);
+
+    // Traced return and range of the first call (boot-exit marker, notes/formats/game-proper.md): run-independent static facts.
+    eq("chain: first draw returns to $1148A (call at $11484 inside $11476)", rows[0].ret, 0x1148a, true);
+    eq("chain: first draw range is the marker count $144A6 (10)", rows[0].range, 10);
+
+    // ---- 3. reference run (2026-11-12) -------------------------------------------------------------------------------------
+    const isReferenceRun = births >= 0 && rows[births].seed === REFERENCE.seedBefore;
+    if (!isReferenceRun) {
+      const seen = births >= 0 ? "0x" + rows[births].seed.toString(16) : "none";
+      console.log(`reference run (2026-11-12) section not applicable: this capture's births seed is ${seen}, not the reference run`);
+    } else {
+      const reHits = todBytesForSeed({ d0: REFERENCE.d0, range: REFERENCE.range, seed: REFERENCE.seedBefore }, REFERENCE.seedAfter);
+      eq("reference: exactly one TOD byte reproduces the 2026-11-12 births seed", reHits.length, 1);
+      eq("reference: the inferred TOD byte of that births call", reHits[0]?.tod, REFERENCE.inferredTod, true);
+      eq("reference: computed draw equals the 2026-11-12 observed D2 result", reHits[0]?.result, REFERENCE.observedResult);
+      eq("reference: the births call is hit 31 (index 30)", births, 30);
+      eq("reference: the call after births starts from the reference seed after", rows[births + 1]?.seed, REFERENCE.seedAfter, true);
+      eq("reference: first recorded seed equals the image default $2EA0 ($BFE0450D)", rows[0].seed, 0xbfe0450d, true);
+      eq("reference: births_hits D2 result equals 26", recordedBirths, REFERENCE.observedResult);
+      let firstZero = 0, firstNonzero = 0;
+      for (let i = 0; i + 1 < rows.length; i++) {
+        if (tods[i].tod === null || rows[i].ret !== 0xa7c0) continue;
+        if (resultOf(i) === 0) firstZero++; else firstNonzero++;
+      }
+      eq("reference: market walk first draws returning 0 (second draw skipped)", firstZero, 1);
+      eq("reference: market walk first draws returning nonzero (second draw taken)", firstNonzero, 11);
+      const frames = [...byFrame.keys()].sort((a, b) => a - b);
+      eq("reference: two frames observed", frames.length, 2);
+      if (frames.length === 2) {
+        const todAt = (f) => [...byFrame.get(f)][0];
+        const step = (todAt(frames[1]) - todAt(frames[0]) + 256) & 0xff;
+        eq("reference: inferred TOD step equals the frame step (6 frames, 6 units)", step, (frames[1] - frames[0]) & 0xff);
+      }
+    }
   } catch (e) {
     failures++;
     console.log(`FAIL tutorial chain explicitly requested but unusable: ${e.message}`);
@@ -160,4 +192,4 @@ if (failures > 0) {
   console.log(`original-rng-tutorial: ${failures} failure(s) in ${checks} checks`);
   process.exit(1);
 }
-console.log(`original-rng-tutorial: ${checks} checks passed (model arithmetic against capture numbers; not wired into Sim)`);
+console.log(`original-rng-tutorial: ${checks} checks passed (model controls${captureEnv ? " and tutorial capture chain" : ""}; not wired into Sim)`);
