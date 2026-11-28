@@ -1,13 +1,23 @@
 // ProTracker (M.K., 4 channel) module parser and Paula-style mixer.
 // Pure TypeScript, no DOM or Node dependencies: works headless (tests) and behind WebAudio (webaudio.ts).
 //
-// Replay behaviour follows the player found in the original (see notes/formats/music.md and
-// notes/formats/graphics-and-music-blocks.md): 50 Hz vertical-blank tick, effect F only sets the speed
-// (value & $1F, no BPM), standard ProTracker effect semantics, "first word of every sample is zeroed",
-// the song wraps from the last position back to position 0 (the restart byte is ignored).
+// Replay behaviour follows the player found in the original (see notes/formats/music.md,
+// notes/formats/graphics-and-music-blocks.md and the Copperline comparison in notes/formats/audio-verification.md):
+// one player call per PAL video frame (49.920 Hz), effect F only sets the speed (value & $1F, no BPM),
+// standard ProTracker effect semantics, "the first 4 bytes of every sample are cleared" (`clr.l (a2)`),
+// the song wraps from the last position back to position 0 (the restart byte is ignored), and the first
+// row is read on tick 5 (LEAD_IN_TICKS silent ticks come first).
 
 export const PAL_CLOCK = 3546895;
-export const TICK_RATE = 50;
+/**
+ * Player calls per second: one per PAL video frame of the original's display, 313 lines of 227 colour clocks
+ * (PAL_CLOCK / 71051 = 49.9204 Hz; measured 49.919 to 49.920 Hz between consecutive player calls in Copperline).
+ */
+export const TICK_RATE = PAL_CLOCK / (313 * 227);
+/** Ticks before the first row is read (the original's tick counter starts at 0 and row 0 is read when it reaches the speed). */
+export const LEAD_IN_TICKS = 5;
+/** Bytes cleared at the start of every sample by the original's sample table builder (`clr.l (a2)`). */
+export const SAMPLE_CLEAR_BYTES = 4;
 export const CHANNELS = 4;
 export const ROWS_PER_PATTERN = 64;
 export const PATTERN_BYTES = ROWS_PER_PATTERN * CHANNELS * 4;
@@ -24,7 +34,7 @@ export interface ModSample {
   loopStart: number;
   /** Loop length in bytes (<= 2 means no loop). */
   loopLength: number;
-  /** Signed 8-bit PCM, `length` bytes (shorter when the file is truncated), first word zeroed. */
+  /** Signed 8-bit PCM, `length` bytes (shorter when the file is truncated), first 4 bytes cleared. */
   data: Int8Array;
 }
 
@@ -84,10 +94,7 @@ export function parseMod(bytes: Uint8Array): ModSong {
     const avail = Math.max(0, Math.min(length, bytes.length - dataAt));
     const data = new Int8Array(avail);
     for (let k = 0; k < avail; k++) data[k] = (bytes[dataAt + k] << 24) >> 24;
-    if (data.length >= 2) {
-      data[0] = 0;
-      data[1] = 0;
-    }
+    for (let k = 0; k < SAMPLE_CLEAR_BYTES && k < data.length; k++) data[k] = 0;
     dataAt += length;
     samples.push({
       name: ascii(bytes, o, o + 22),
@@ -161,7 +168,10 @@ class Channel {
   sampleNum = 0;
   cmd = 0;
   param = 0;
-  // Paula
+  // Paula. `playData`/`pos`/`end` is the buffer being played; `data`/`loopStart`/`loopLength` are the reload
+  // registers (AUDxLC / AUDxLEN): what Paula switches to when the playing buffer ends. A trigger sets both; a
+  // delayed note (EDx) with an instrument sets only the reload registers (see playVoice).
+  playData: Int8Array = EMPTY;
   data: Int8Array = EMPTY;
   pos = 0;
   end = 0;
@@ -246,8 +256,10 @@ export class ModPlayer {
       this.channels.push(c);
     }
     this.speed = 6;
-    this.bpm = 125;
-    this.counter = this.speed - 1; // first tick reads row 0
+    // Default tick: the original player runs once per PAL frame. `bpm` is samples-per-tick bookkeeping (tick = 2.5 / bpm s):
+    // the standard CIA tempo (125) only with ciaTempo.
+    this.bpm = this.ciaTempo ? 125 : 2.5 * TICK_RATE;
+    this.counter = 0; // row 0 is read on the tick where the counter reaches the speed: tick LEAD_IN_TICKS
     this.songPos = 0;
     this.row = 0;
     this.breakRow = 0;
@@ -298,9 +310,10 @@ export class ModPlayer {
     for (let i = 0; i < count; i++) this.tick();
   }
 
-  /** Song length in seconds up to the first wrap (or `limitSeconds`). Does not disturb other players. */
+  /** Song length in seconds up to the first wrap (or `limitSeconds`), without the lead-in ticks. Does not disturb other players. */
   static duration(song: ModSong, limitSeconds = 3600, ciaTempo = false): number {
     const p = new ModPlayer(song, { ciaTempo });
+    p.advanceTicks(LEAD_IN_TICKS);
     let seconds = 0;
     while (p.wraps === 0 && seconds < limitSeconds) {
       p.tick();
@@ -363,13 +376,13 @@ export class ModPlayer {
       const gl = amp * (leftSide ? near : far);
       const gr = amp * (leftSide ? far : near);
       const step = PAL_CLOCK / c.hwPeriod / this.sampleRate;
-      const data = c.data;
+      let data = c.playData;
       let pos = c.pos;
       for (let i = 0; i < n; i++) {
         if (pos >= c.end) {
-          if (c.loopLength > 2) {
-            pos -= c.loopLength;
-            while (pos >= c.end) pos -= c.loopLength;
+          if (this.reload(c, pos - c.end)) {
+            pos = c.pos;
+            data = c.playData;
           } else {
             c.playing = false;
             break;
@@ -380,7 +393,7 @@ export class ModPlayer {
         if (linear) {
           let next: number;
           if (idx + 1 < c.end) next = data[idx + 1];
-          else next = c.loopLength > 2 ? data[c.loopStart] : 0;
+          else next = c.loopLength > 2 ? c.data[c.loopStart] : 0;
           v += (next - v) * (pos - idx);
         }
         left[at + i] += v * gl;
@@ -418,13 +431,21 @@ export class ModPlayer {
 
   private skip(c: Channel, n: number): void {
     c.pos += (PAL_CLOCK / c.hwPeriod / this.sampleRate) * n;
-    if (c.pos >= c.end) {
-      if (c.loopLength > 2) {
-        c.pos = c.loopStart + ((c.pos - c.loopStart) % c.loopLength);
-      } else {
-        c.playing = false;
-      }
-    }
+    if (c.pos >= c.end && !this.reload(c, c.pos - c.end)) c.playing = false;
+  }
+
+  /**
+   * The playing buffer has ended: Paula reloads it from the reload registers (a different sample after a delayed
+   * note). `overshoot` is how far past the old end the position had run. False when the reload is a one-shot
+   * (length <= 1 word), where the channel falls silent.
+   */
+  private reload(c: Channel, overshoot: number): boolean {
+    const end = Math.min(c.data.length, c.loopStart + c.loopLength);
+    if (c.loopLength <= 2 || end - c.loopStart <= 0) return false;
+    c.playData = c.data;
+    c.end = end;
+    c.pos = c.loopStart + (overshoot % (end - c.loopStart));
+    return true;
   }
 
   // --- replayer --------------------------------------------------------------------------------
@@ -496,6 +517,7 @@ export class ModPlayer {
   }
 
   private playVoice(c: Channel): void {
+    const delayed = c.note !== 0 && c.cmd === 0x0e && c.param >> 4 === 0x0d && (c.param & 0x0f) > 0;
     if (c.sampleNum !== 0) {
       const index = c.sampleNum - 1;
       const s = this.song.samples[index];
@@ -503,6 +525,15 @@ export class ModPlayer {
         c.sample = index;
         c.finetune = s.finetune;
         c.volume = s.volume;
+        if (delayed) {
+          // Note delay with an instrument: the original loads the new sample's reload pointer and length at once
+          // (audio-verification.md, divergence 5); the playing buffer carries on until it ends, then Paula reloads
+          // from the new sample. The note itself starts at tick y (extendedPerTick).
+          const looping = s.loopLength > 2;
+          c.data = s.data;
+          c.loopStart = looping ? s.loopStart : 0;
+          c.loopLength = looping ? s.loopLength : 0;
+        }
       } else {
         c.sample = -1;
       }
@@ -514,7 +545,6 @@ export class ModPlayer {
         c.wanted = period === c.period ? 0 : period;
       } else {
         c.period = period;
-        const delayed = c.cmd === 0x0e && c.param >> 4 === 0x0d && (c.param & 0x0f) > 0;
         if (!delayed) this.trigger(c, c.cmd === 9);
       }
     }
@@ -533,6 +563,7 @@ export class ModPlayer {
       return;
     }
     const looping = s.loopLength > 2;
+    c.playData = s.data;
     c.data = s.data;
     c.loopStart = looping ? s.loopStart : 0;
     c.loopLength = looping ? s.loopLength : 0;

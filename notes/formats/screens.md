@@ -30,8 +30,9 @@ disassembly; "HYPOTHESIS" = read from code only.
   entry cannot be cancelled (the remake's `NumberEntry` has no cancel). The text is converted by `$15CD0` (decimal, result in d1). `$5110` reads only the key code (`$161A0`): it never polls the mouse (`$50B2`),
   never hit-tests (`$5730`) and never calls `$5756`, so while an entry is open mouse presses do nothing (no flip, click, row selection or
   pending release), and no button of the parent window can fire or close it. Remake: `PanelScene` ignores presses and drops a release
-  seen while `modal` (STATIC trace; `test/screens.mjs`). Not reproduced (HYPOTHESIS): a button still held when the entry ends counts as
-  a new press for the next `$50B2` when its state bit was clear.
+  seen while `modal` (STATIC trace; `test/screens.mjs`). Not reproduced (STATIC, 2026-11-28): a button still held when the entry ends counts as
+  a new press for the next `$50B2` when its state bit `$156A8` bit 3 was clear (`$50DC` sets the bit and, finding it clear,
+  returns the press through `$50D0`; the entry itself never calls `$50B2`, so the bit keeps its value).
 
 ### Button lifecycle (map screen, build menu, windows)
 
@@ -211,7 +212,7 @@ Status: traced and rendered headless; VERIFIED unless marked.
 
 Button 5 refuses with message $B2 when word $133F8 is zero (no game running); otherwise it shows picture 2 of the table at $8C8C (sectors $2F8-$327, palette from its tail) with six adviser rectangles at $1614E ({x0,x1,y0,y1} each, ended by $FFFF; order = F1..F6: colony, resources, finances, buildings, research, defence). A left click on an adviser (press, then its release) draws a caption window ($E850, label lists via the pointers at $E858, two lines each) and his portrait (88 x 79 pixels at (224,33), sheet in sectors $328-$34B, six images of 11 x 79 bytes x 5 planes, LZ packed) and calls the matching F-key report handler; that report runs with bit 5 of $156A8 set - no button column, it waits for a left click (press, then release: `$2E48`) and returns to the room. A release outside every adviser leaves (a press alone does nothing; Escape and the right button are not read); the gameplay picture and palette are restored by the port.
 Static trace (2026-11-11, re-read 2026-11-12: `$15CFE`-`$15E56`, `$2E48`, `$5730`; `tools/key_reach.py` finds no key read): the room waits in `$2E48`, which is a left press (`$BFE001` bit 6 low) and then its release, with no `$50B2`, no key and no right button. The release chooses the adviser by the pointer at that moment (`$5730` on `$161A6`, inclusive rectangles, the first match in table order). A release outside every adviser leaves (`$15E56`, no wait). The adviser's report opens after that release; its own `$B99C` waits in `$2E48` again (press, then release, section 2), and the room then waits for the next press. Port (2026-11-12, `council.ts` and the council-mode wait in `panel.ts`): the same state machine. Before this fix the port chose on the press and also left on Escape or the right button, which the original does not read; that is gone. Tests: `test/overview.mjs` ("council" and "map return routes"), `test/window-input.mjs` (council report). The room and report sound stays silent (no `$5756`, no id 4), as before.
-HYPOTHESIS: none beyond the portrait sheet's plane layout being the same as the other planar images (checked by the render).
+Portrait sheet layout (STATIC 2026-11-28, settles the earlier open point): the caption routine `$E28C` draws the frame (`$E850` through `$B680`) and the label list (pointer table `$E858`, `$55CA`), then calls `$2E5E` with source `$2954A`, the plane pointer table `$16116`, `d5 = 10` (11 bytes per row), `d3 = $4E` (79 rows), position (`$E0`, `$21`) and the adviser index in `d2`. `$2E5E` skips `11 * 79 * 5 * d2` bytes (`$2E6C`-`$2E7C`) and copies the five planes one after the other, each 79 rows of 11 bytes, 40 bytes apart on screen (`$2E80`-`$2E9A`). So an image is plane-sequential, 4345 bytes. No emulator comparison.
 
 ## 10. Disk menu (`$7E52` / `$7EF6`) - `src/game/disk-menu.ts`
 

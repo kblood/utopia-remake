@@ -105,7 +105,7 @@ Button 9 leaves.
 (`tst.b`; `bne $C3DE`): while the countdown runs it does nothing, otherwise it sets the event and the loop goes on; 9 (`$C40C`)
 runs `$B628` and leaves; other indices loop. No key is read. The remake: `SportsScreen` (`TracedPanel`).
 
-### 3.6 Missile launchers `$E086` (T[8] small `$30`, T[9] large `$31`) - VERIFIED, enemy side HYPOTHESIS
+### 3.6 Missile launchers `$E086` (T[8] small `$30`, T[9] large `$31`) - VERIFIED; missile flight STATIC (ship-control.md 5c-5d), not captured
 No power check. Window `$EBB2`, labels `$EC16`, buttons `$EB5E`.
 On entry the target search `$12456` runs once: range 20 cells (`$14`) for tile `$30`, 100 (`$64`) otherwise;
 it scans the enemy ground list (`$3A12C`, stride `$1A`, count `$142A2`) and the enemy air list (`$39E20`, count
@@ -118,7 +118,7 @@ Labels (normal): `$124` at (99,47), `$125` at (73,69), the third at (73,96). Hig
 (`$13290`) at (182,69), 4 digits.
 Button 8 with a target runs `$49E8`: needs a free slot in the ship list (`$3A75E`, max 40, stride `$18`, count
 `$1429E`); none -> message `$12B` and the window closes. Otherwise it creates a ship of type `$11` (missile) with
-`$381E`. In the daily ship step `$ACE2`, a type `$11` record does `move.l $C(a6),d2; andi.l #$FFFFFF,d2`: the effective 24-bit enemy-record address is bytes +`$D..+$F` (+$C, the saved target y, is the masked-away top byte of that long). It refreshes target x/y (+$B/+C) from the pointed record +1/+2, and is destroyed if that record type byte is zero. [V] A missile therefore has no class (+$D) or fuel word (+$E/+$F): those bytes are the pointer. `$49E8` stores a separate own-cell flag pointer at +$14 (`$497E`: `$3D3A6 + y*$66 + x`). The same `$497E` call + store of `a4` at +$14 is made by the ordinary-ship creation `$387E` (before `$381E`), so +$14 is the per-cell flag-byte pointer for every ship-list record. [V, static]. Whether it is updated while a ship moves or lands is not traced. `$49E8` removes the
+`$381E`. In the daily ship step `$ACE2`, a type `$11` record does `move.l $C(a6),d2; andi.l #$FFFFFF,d2`: the effective 24-bit enemy-record address is bytes +`$D..+$F` (+$C, the saved target y, is the masked-away top byte of that long). It refreshes target x/y (+$B/+C) from the pointed record +1/+2, and is destroyed if that record type byte is zero. [V] A missile therefore has no class (+$D) or fuel word (+$E/+$F): those bytes are the pointer. `$49E8` stores a separate own-cell flag pointer at +$14 (`$497E`: `$3D3A6 + y*$66 + x`). The same `$497E` call + store of `a4` at +$14 is made by the ordinary-ship creation `$387E` (before `$381E`), so +$14 is the per-cell flag-byte pointer for every ship-list record. [V, static]. It is rewritten on each cell step (`$4660`) and on landing (ship-control.md 5c). `$49E8` removes the
 launcher (record word cleared, word `$142C2` -= 1, T.A -= 1, T.C -= 1 when record +3 != 0, its cell becomes tile `$9E`
 rubble, one cell, with the flag byte) and closes with a sound. The missile then flies in the daily step `$ACE2` (section 5).
 The port has no enemy model: `BuildingHooks.findTarget` / `launchMissile` provide it; without them a launcher
@@ -167,9 +167,11 @@ yard opens, and no traced save range covers it.
 state per `World`. Each writer above calls `writeOrderByte`, and the launch reads `readOrderByte`. A reopened yard therefore orders
 a locked icon with the work of the last unlocked choice of any earlier window, as the static trace says. The byte is not in the
 native save (the `GameState` image covers `$13034`-`$14633` only), so a World created from a snapshot starts unknown (`null`), and
-a locked launch then orders nothing. Not traced (HYPOTHESIS): the power-on value, and whether the original keeps the last RAM value
-across a Disk.4 load, which the port does not do. While the byte is unknown the port orders nothing, where the original copies
-whatever the RAM holds.
+a locked launch then orders nothing. Settled (STATIC, Disk.1, 2026-11-28): the power-on value is the program image's byte at
+`$F173`, which is 0; a Disk.4 load does not write the byte (the saved ranges are `$39E3A-$4303A` and `$13034-$14633`, and the
+only absolute-address writers are the window routines listed below), so the original keeps the last RAM value across a load. The
+port does neither (it holds "unknown" until a window writes the byte and then orders nothing, where the original copies whatever
+the RAM holds); that difference was not changed.
 
 **Open, not changed: `$F174` is shared.** It is also the tank window's count (`$C876` writes it; the group order path near `$C9FE`
 reads it) and the trade item row. The port keeps the tank count in `lastCounts`, so a yard visit (its open writes `$F174 = -1`)
@@ -253,11 +255,12 @@ and +`$E` = 0 unless the ship is type index 4. [V, static] `$387E` also does `bs
 (a4 from `$497E`; bit 2 = own-ground flag, the same bit a landed own tank uses) and stores that cell's flag pointer at +`$14`.
 The port sets the flag bit in `Fleet.createShip` (before this was missing, so a freshly launched ship on a pad was not seen by
 enemy ground units' scan, enemies.md attack); the reservation is the lazily created landed `ShipExtra` (rx/ry = the cell).
-Four sound pulses in the trace: the port shows four clicks after completion instead (`LAUNCH_CLICKS` in `map.ts`); whether that
-matches the original's pulses is unverified. Resolved statically (2026-11-09, no gameplay effect found): `$381E`/`$387E` leave +`$11` and +`$12` at `$FF` (`st.b`), while the port's `ShipExtra` for a yard-built ship uses next 0 and turn 2. Takeoff `$4152` is reached only from the `beq` at `$41B0` inside the order routine `$41A8`, which writes +`$11` (`move.b d1,$11(a0)`) before that branch, and `$4152` writes +`$12` before anything reads it. The initial values are therefore never read; the climb-end `$4346`, which copies +`$11` into the mode, only runs after such a takeoff.
+Four sound pulses in the trace: the port plays four clicks after completion (`LAUNCH_CLICKS` = 4, `CLICK_FRAMES` = 11 in `map.ts`).
+Static 2026-11-28: they match the original's loop `$4128-$414C` (four blips; after each, 11 waits on the `$156A8` bit 0 frame flag,
+`$413E-$4148`, of which the first can be met by a flag already set); no audio capture was compared. Resolved statically (2026-11-09, no gameplay effect found): `$381E`/`$387E` leave +`$11` and +`$12` at `$FF` (`st.b`), while the port's `ShipExtra` for a yard-built ship uses next 0 and turn 2. Takeoff `$4152` is reached only from the `beq` at `$41B0` inside the order routine `$41A8`, which writes +`$11` (`move.b d1,$11(a0)`) before that branch, and `$4152` writes +`$12` before anything reads it. The initial values are therefore never read; the climb-end `$4346`, which copies +`$11` into the mode, only runs after such a takeoff.
 String meanings: `$C5` more weapons, `$C6` more ore, `$C7` launch pad needed free, `$C8` no more ships possible.
 
-## 5. Daily ship step `$ACE2` and refuelling - VERIFIED (flight itself HYPOTHESIS)
+## 5. Daily ship step `$ACE2` and refuelling - VERIFIED (flight itself: STATIC in ship-control.md 5c-5e, not captured)
 
 For every ship in `$3A746` (count `$1429E`): type `$11` (missile): refresh its target x, y (+B, +C) from the target
 pointer's +1, +2; when the target's type byte is 0 the missile is destroyed (`$46CC`, d0 = 0, bit 5 of `$156A9` set).
@@ -285,4 +288,4 @@ const scene = createBuildingScreen(ctx, cellX, cellY, { units, pin, findTarget, 
   world / state; there is nothing to commit when the window closes. After the command centre switch and the missile launch
   the map cells changed: redraw the map.
 - Simulated but not compared with the running original: the monthly ship building (section 4, `Fleet.shipYard`), the ship list and the
-  daily step (section 5). The missile flight is the EnemySystem's (flight HYPOTHESIS, notes/formats/ship-control.md 5d).
+  daily step (section 5). The missile flight is the EnemySystem's (static traces and synthetic tests, notes/formats/ship-control.md 5d).

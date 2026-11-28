@@ -45,7 +45,7 @@ Disk.2 scenario header = sector $3C0; 10 records of $40 bytes at +10; record wor
 
 | addr | size | meaning | tag |
 |---|---|---|---|
-| $13034-$130FF | $CC | six graphics descriptors ($22 each) plus scenario-specific words; differs per scenario | V (layout), H (content) |
+| $13034-$130FF | $CC | six graphics descriptors ($22 each, exactly $CC bytes): the scenario sprite types 22-27, whose two data pointers are relocated at `$8B60-$8B80` (map-rendering.md 7.3); differs per scenario | V (layout and use, static) |
 | $13100 | w | air plant A: monthly production per building (400) | V (use $9CDA) |
 | $13102 | w | air plant B: monthly production per building (150) | V |
 | $13104 | w | air plant A: storage per building (1200) | V |
@@ -53,10 +53,9 @@ Disk.2 scenario header = sector $3C0; 10 records of $40 bytes at +10; record wor
 | $13108 | w | food produced per worker, farm group A (10) | V ($9E98) |
 | $1310A | w | food produced per worker, farm group B (15) | V |
 | $1310C | w | power storage per Flux-Pod-type building (200) | V ($A0D4) |
-| $1310E / $13112 | w | `$99C4` periodic helper args (d7 values), 0 / 0 | H |
-| $13110 | w | 5 | H |
-| $13114 | w | 10 | H |
-| $13116 | w | 3840 ($0F00); read by $11ECA (event) | H |
+| $1310E | long (high word 0) | Gun A damage: `$99E2` loads it into d7 for `$11D34`, which subtracts the low byte from the target's hit points (`$11E64`); value 5 | V static (2026-11-28; enemies.md section 6) |
+| $13112 | long (high word 0) | Gun B damage, loaded at `$9A0E` the same way; value 10 | V static |
+| $13116 | byte (word reads $0F00) | base damage of the ground acid check: `$11ECE` reads this byte (15) and `$11ED4/$11EDA` add 2 x `$14592` before the subtraction at `$11EE0` (enemies.md section 3) | V static |
 | $13118-$1312B | 20 bytes | daily event chance bytes, index k = event number (see 5.6) | V |
 | $13136 | long | free colonists (unassigned) | V |
 | $1313A | long | employed total (sum of job pools) | V |
@@ -64,7 +63,8 @@ Disk.2 scenario header = sector $3C0; 10 records of $40 bytes at +10; record wor
 | $13142 | long | scientists (job pool 7) | V |
 | $13146 | long | security (job pool 8) | V |
 | $1314A | long | total population | V |
-| $1314E,$13156 | long | trade: tradable units / related, used by market code | H |
+| $1314E | long | trade stock row 0, fuel: set from `$14342` before the monthly sale (`$A87C`), changed with it by the trade screen (`$D39C/$D3A0`, `$D4AA/$D4AE`, `$F174` = 0). Rows 1-5 are the goods longs at `$13152` | V static (2026-11-28) |
+| $13156 | long | goods index 1, ore stock (`$13152` + 4); mirrored in `$1434A` (`$A8D4`, `$D2D2`) for the F2 report | V static |
 | $13152 | 5 longs | goods stock array, index 0..4; total goods weight is the separate long at $13166 | V |
 | $13166 | long | total stored goods weight | V |
 | $1316A-$131E1 | 12 x 10 bytes | market table (see 6.9) | V |
@@ -77,11 +77,12 @@ Disk.2 scenario header = sector $3C0; 10 records of $40 bytes at +10; record wor
 | $135BA | long | money (Gr); clamped to 9,999,999 for display | V |
 | $135BE | long | research grant remaining (decrements by 100 monthly, message 101 when it hits 0) | V |
 | $135C2 | word | scenario index saved in the Disk.2 block at offset $58E; Disk.4 load indexes $8F96 + index*$40 | V |
-| $135C4/$135C5 | bytes | x,y of a map position (read by $3EDC, $C5BE) | H |
-| $13658.. $13E63 | | 9 repeating $5A-stride tables that differ per scenario (graphics/animation) | H |
-| $13EE6 | byte | flag read by $C5BE/$DA94/$E530 (written by $E530) | H |
-| $13F10, $13F8E, $14108, $1400C, $14036 | | alien-intel probability tables, indexed by intel level-1 ($AF12/$B018) | V (use), H (meaning) |
-| $141B0-$141B2 | bytes | alien activity / countdown ($E642, $B018) | H |
+| $135C4/$135C5 | bytes | x,y target of the orders that send a unit to the enemy city: the ship command writes it into +$B/+$C (`$3FD2-$3FDA`), the tank group order takes it at `$C98A-$C996` | V static (2026-11-28) |
+| $135C6-$13EE5 | 16 x $92 | wave spawn groups (enemies.md): spawn (x,y) pairs from +0, 32 queued entry pointers at +$10, pending count +$90, direction +$91 (sim-port.md); `$117FC-$11866` fills, `$11888-$11932` spawns | V static (2026-11-28) |
+| $13EE6.. | records of $2A | spy report records: bytes +0.. are chances indexed by `$144CA`-1; byte +0 also becomes $FF when the report is delivered (`$AE32`, message index 343). While `$13EE6` is negative the screens at `$C6B6` and `$DC28` add a button image; `$E530` reads the records (index word `$F15C`). Correction 2026-11-28: the flag is written at `$AE32`, not by `$E530`. An earlier row placed "9 tables of stride $5A" at `$13658`; that address range lies inside the wave spawn groups above and no direct reference to it exists | V static (2026-11-28) |
+| $13F10, $13F8E, $14108, $1400C, $14036 | | spy report chance tables, indexed by `$144CA`-1: a passing roll queues a report entry and message 343 (`$AFD2-$AFF8`, `$AF88-$AFA0`, `$B02A-$B072`) | V static |
+| $141B0/$141B1 | 2 bytes | the two characters patched into string index 340 (a direction text) at `$E666/$E66C` | V static (2026-11-28) |
+| $141B2 | byte | countdown decremented by `$B018` on each call from `$1172E`; a pending wave spawns only at 0 (`$11732`); reports from table `$1400C` at 6 and `$14036` at 0 | V static |
 
 Parameter words $13100-$13138 and the event chance bytes are IDENTICAL in all 10 scenarios [V] (`state_dump.py diff`
 prints nothing). The scenarios differ in the graphics descriptors ($1303A-$130FF), the alien/scenario records from
@@ -96,23 +97,25 @@ $13456, the later tables and the map/object data (loaded elsewhere).
 |---|---|---|
 | $14234 [6 longs] | tradable units per good = stock*(100-retain%)/100 ($A784) | V |
 | $144CC [6 longs] | retain percent per good, default 100 each | V |
-| $1443A [6], $14452 [6] | supply / demand values for trade screen | H |
+| $1443A [6], $14452 [6] | market supply (can be bought) / demand (can be sold) per trade row (screens.md section 5). `$A814-$A864`: quantity = (population/100 + 1) x word `$131A6`+8i, capped at 9999, then by a random draw put in one list with 0 in the other | V static |
 | $14432 | goods weight capacity (+$13880 = 80000 per warehouse-type building tile $44) | V |
 | $14436, $143AA-$143BA | monthly production outputs (see 6.4) | V |
 | $14342 | fuel stored in tanks (sum of T[16]+T[17] +$E) | V |
-| $14376/$1437A/$1437E/$14392/$14396/$1439A/$1439E/$143A2/$143A6 | monthly/yearly flow statistics (see 3.7) | H |
+| $14376, $1437A | fuel and ore consumed in the running month (`$A5B0`; `$A3B4`, `$A690`, `$AC7A`), moved to `$1436A`/`$14372` at `$9AAA-$9AC6` | V static (2026-11-28) |
+| $14392-$143A2 | 5 longs: running yearly consumption of air (`$9CF2`), food (`$9EC2`), fuel (`$A5B6`), power (`$A152`/`$A1AE`), ore (`$A3BA`); moved to `$1437E-$1438E` (F2 fourth column, screens.md) at `$9AE8-$9B02` | V static |
+| $143A6 | first of the six monthly production values shown on the jobs screen (screens.md) | V static |
 
 ### 3.2 Population and jobs
 | addr | meaning | tag |
 |---|---|---|
 | $1432A | construction workers (taken from free colonists when a building is placed, returned on completion) | V |
 | $1432E / $14332 | births / deaths last month (shown on F1) | V |
-| $14336 | | H |
+| $14336 | deaths caused by an event (`$10CF0` stores the result of `$9C80`), added to the monthly deaths `$14332` at `$9C64-$9C70` and cleared | V static (2026-11-28) |
 | $143BE / $143C2 | workers in farm-type buildings T[18] (tile $41) / T[19] (tile $42), 10 per building | V |
 | $143C6[9] | required staff per job pool | V |
 | $143EA[9] | assigned staff per pool | V |
 | $1440E[9] | shortage per pool | V |
-| $14500[9] | per-pool assignment cap | H |
+| $14500[9] | per-pool staffing level chosen by the player ("allowed" column; typed value written at `$BD1C-$BD6C`, screens.md; read at `$9F4C`) | V static |
 | $142C2 | number of used object records | V |
 | $142C4 | number of construction sites (tile $32) | V |
 
@@ -138,21 +141,22 @@ Required staff = count(+$C) * 10; pool 6 uses *20. [V]
 | $1434E | air produced this month | V |
 | $14362 | population snapshot for air | V |
 | $1433E/$14352/$14366 | food: stock before / production / consumption | V |
-| $14346 | power-related counter, cleared when power state recomputed | H |
-| $1434A | cumulative income stat (adds goods sold value) | H |
-| $1435A, $1436E, $14356, $1435E | monthly stat registers | H |
+| $14346 | stored power / 10, the power row of the F2 first column (`$A172-$A178`; cleared at `$A21C`) | V static (2026-11-28) |
+| $1434A | ore stock copy (goods index 1), ore row of the F2 first column: set from `$13156` (`$A8D4`, `$D2D2`), reduced by consumption (`$A3C0`, `$A69C`, `$AC86`), increased by production (`$A442`). An earlier row called it an income statistic | V static |
+| $14356, $1435A, $1435E | fuel, power and ore produced this month (F2 second column; `$A488`, `$A116`, `$A43C`) | V static |
+| $1436E | power consumed (F2 third column; `$A14C`, `$A1A8`) | V static |
 
 ### 3.4 Research and technology
 | addr | meaning | tag |
 |---|---|---|
 | $14592 | tech level 1..10 | V |
-| $145A3 | research progress counter, indexes table at $12D56 | H |
+| $145A3 | own tank weapon damage (enemies.md section 3; d7 of `$12588`), set on a tech level step from table `$12D56` indexed by the new level - 1 (`$ABD6-$ABE2`). An earlier row called it a research counter | V static (2026-11-28) |
 | $142D2/$142D6 | research funds (two kinds) | V (use) |
 | $142DA | research accumulator (150 units -> pollution counter -1) | V |
-| $142DE | research funds | H |
+| $142DE | research progress: each step adds the scientist count and the fund spend (`$AB3E-$AB8C`), compared with the thresholds at `$B154` (`$AB9C`; sim-port.md, screens.md F5) | V static |
 | $14472 (long) | invention bits (bit 16 = morale bonus; others unlock buildings) | V |
 | $14476 | invention bits set by $AB0C from table $B214 | V |
-| $1447A | selected research item | H |
+| $1447A | message index drawn at (35,104) on the research screen (`$D7A0-$D7C2`), written from table `$B1CC` + 4 x item when the picture at sectors `$34C-$367` is loaded (`$DF70-$DF9E`) | V static (mechanics) |
 | thresholds $B154 | 500,1000,2000,4000,6500,9000,11500,14000,16500 (tech level steps) | V |
 
 ### 3.5 Power and environment
@@ -163,16 +167,16 @@ Required staff = count(+$C) * 10; pool 6 uses *20. [V]
 | $144B4 | starvation level (0..20) | V |
 | $144B5 | air shortage flag (=10) | V |
 | $144C4 | overcrowding flag | V |
-| $144B7 / $144B8 / $144B9 | virus effects | V (use), H |
+| $144B7 / $144B8 / $144B9 | virus: severity 1..9 / remaining duration (starts 2..6) / 2 x severity. Event at `$10ED2`: starts only with none active and invention bit 16 of `$14472` clear (`$10ED2-$10EFA`, `$10F02`, `$10F12`; message index $D7); while active, a cure roll against min(medics `$1313E`/2, 50) ends it (`$10F24-$10F42`, index $D9), otherwise the duration counts down and ends at 0 (`$10F44-$10F56`, index $D8). Effects: morale -100 x severity (`$A2BC-$A2CA`); `$144B9` added in the computation at `$9C14`; the +300 term that invention bit 16 adds at `$A9D4-$A9E0` is taken off while the duration is nonzero (`$A9E6-$A9EE`) | V (use); STATIC 2026-11-28 |
 | $144BA | trade computer failure flag | V |
-| $144B1 | bits: warnings (cleared when $144C8<2) | H |
-| $144B2 | weekly counter | H |
+| $144B1 | bits: 0 = sports event called (set `$C486`), 1 = event running (monthly `$9A92-$9AA4` clears bit 1, then test-clears bit 0 and if it was set calls `$9B06`: sets bit 1, message index 98, morale +500), 2 = strike (set `$11422` with index $11D when morale `$144EC` < -3000 and a random test passes, cleared `$113FE` with $11E). Unit/building placement is refused while bit 1 (`$6C72`, index $5E) or bit 2 (`$6C80`, index $11B) is set. Bits 0 and 1 are cleared when the power shortage level `$144C8` is 2 or more (`$A200-$A20E`; the earlier line here said "warnings, cleared below 2", which was wrong) | STATIC 2026-11-28 |
+| $144B2 | weeks until another event may be called: set to 12 at `$C47E`, counts down weekly (`$9A7A-$9A82`), cleared `$745A`, shown by the window code `$C34A-$C36C` (see building-screens.md and building.md) | STATIC 2026-11-28 |
 
 ### 3.6 Time
 | addr | meaning | tag |
 |---|---|---|
 | $14590 | frame countdown, reload 90 ($5A) | V |
-| $14591 | speed/step byte (1) | H |
+| $14591 | map click mode (dispatch `$158F6-$15938`): 1 select (`$7140`, or `$311E` while `$144B3` = 1), 2 building placement (`$6BF4`), 3 demolish (`$7372`). Writers `$8712` (1, new-game init), `$B36C` (2), `$15ECA` (3), `$15F16` (1, `$15EF0`); also read by the pointer clamp at `$2CE2`. The earlier "speed/step byte" reading was wrong | STATIC 2026-11-28 |
 | $14594 | ASCII date string "dd/mm/yyyy", initial "28/06/2090" | V |
 | $1459F | day of month 1..28 (wraps at $1D to 1), default $1C | V |
 | $145A0 | month 0..11, default 5 | V |
@@ -203,12 +207,12 @@ Special sprite animation fields (static Disk.1 trace, `$333A` at `$35C8..$35F8`)
 
 Unit record fields (own units, from $333A/$38E2/$11AE6): +0 type, +1 x, +2 y, +3/+4 sub-cell offsets, +5 direction 0..7,
 +6/+7 velocity, +8 hit points, +9 mode, +A tech level, +B/+C target x,y, +D/+E fuel/counter, +$10..$12 recent directions,
-+$14/$16 pointer to the cell flag byte. [V for positions and use, H for fine names.]
++$14/$16 pointer to the cell flag byte. [V for positions and use; the field names are those traced in units.md section 3 (units) and ship-control.md section 5b (ships and missiles), which supersede the short names here.]
 Ship modes (+9): 0 landed, 1 hovering, 2 flying-to-land, 3 flying-to-hover, 4 constructing launchpad, 5 launching,
 6 landing, 7 flying to enemy (order from the mode string table, my paraphrase). Fuel (+$E word) falls by 1 per day in mode
 1 and by 2 in modes 2/3; at 0 the ship is destroyed ($ACE2). [V]
 
-Per-cell flag bytes ($3D3A6 + y*$66 + x): bit0 enemy ground unit, bit1 own unit, bit6 marker, bits 2/3 other. [H on bits 2/3]
+Per-cell flag bytes ($3D3A6 + y*$66 + x): bit0 enemy ground unit, bit1 enemy aircraft, bit2 own tank, bit3 own ship in the air, bit6 marker. [Bits 0-3: static trace, Disk.1, 2026-11-28: defection `$115F6/$115FA` moves 2 to 0; enemy air `$11C04/$11C16` bit 1; own units `$3804/$38BA` bit 2; ship `$4182/$43F2` bit 3. Agrees with enemies.md section 1. Bit 6 was not re-traced. An earlier version of this line gave bit 1 to own units.]
 Map cell word: low 10 bits tile id, $0400 animated, $0800 and $8000 resource flags (counted by the builder, 7.3),
 $7F = special marker tile (7.3). [V]
 
@@ -313,7 +317,7 @@ Good weights in kg ($B0EC): idx0 100, idx1 200, idx2 1, idx3 2000, idx4 1000. [V
 ### 5.8 Alien intelligence (`$AF12`, daily; every 10th call) [V mechanics]
 Record at $13456: word +$14 incremented; level +$11 = min(5, age/100+1); on level change strength +$18 moves by
 +$1B/-$1C within [+$10, +$1E]. If $144CA (intel level) nonzero, a roll against table[$144CA-1] triggers a message (157) and an
-intel event. `$B018`: countdown $141B2 with two probability tables. `$127A0` weekly: enemy/funds code touching $1446A (H).
+intel event. `$B018`: countdown $141B2 with two probability tables. `$127A0` weekly: the battle of the fleet at the enemy city ($14274); intelligence funds $1446A go to the treasury on victory (static: original-rng-callers.md 6.7, sim-port.md "weekly battle").
 
 ### 5.9 Power (`$A0D4`) [V]
 Output = T[11].C*T[11].E + T[12].C*T[12].E (20, 40) (0 when $144BB eclipse) + T[31].C*T[31].E (500).
@@ -356,9 +360,10 @@ Lose if $142C2 == 0, or (T[7].C==0 and pop < 60), or (T[7].C != 0 and pop < 30).
 Static trace (2026-11-10): the loss calls `$E770` (id 1), sets bit 3 at `$B0B6`, then `jmp $157AE` (the disk menu, not a return to
 `$99C4`). The rest of that daily pass is skipped, and the disk menu holds the game with the sim stopped. Details: game-proper.md, "Game over".
 
-### 5.16 Market (`$A802`) [V layout, H semantics]
+### 5.16 Market (`$A802`) [V layout; semantics static: screens.md section 5, `$A814-$A864`]
 12 entries of 10 bytes at $1316A: words {value, min, max, step, countdown}. First 6 prices, next 6 supply/demand; random walk
-with min/max; supply/demand capacity (pop/100+1)*value capped at $270F.
+with min/max; supply/demand capacity (pop/100+1)*value capped at $270F, written to supply $1443A or demand $14452
+(per goods item one of the two, chosen by a roll against 50; the other is 0: `$A814-$A864`).
 
 ---
 
@@ -428,8 +433,12 @@ Occupancy is by tile word only (0 = free). `$142C2` counts used records, and sev
 Construction site: word $32, word +2 = target tile, +4/+5 = x,y, +6 = weeks remaining (from T +2), decremented by `$7000` weekly;
 at 0 `$703A` converts to the real building, returns the construction colonists, increments T +$A and +$C.
 Mine (tile $60) +6 = count of the 3x3 neighbouring cells with flag $8000 (richness 0..9); fuel type (tile $3E) +6 = count of
-cells with flag $0800; solar tiles $0F/$1F set +6 to 1 when `$2E00` reads `$DFF006` bit 0 as set, otherwise `$FF` (static
-trace `$6E3A-$6E56`). This phase byte is unrelated to x, which remains at +4; exact raster parity in a live startup is unverified.
+cells with flag $0800; tiles $0F/$1F set +6 to 1 when `$2E00` reads `$DFF006` bit 0 as set, otherwise `$FF` (static
+trace `$6E3A-$6E56`, completion `$70D8-$70F4`). These two tiles are the gun turrets, not solar panels as earlier text said, and the byte
+is the turret's turn direction (STATIC 2026-11-28): the gun round `$11D34-$11E46` (records of one gun tile, arcs table `$12A96`, facing +2)
+adds the signed +6 to the facing and the tile low byte when its arc holds no enemy (`$11E04-$11E42`) and clears it after a hit (`$11E82`);
+a click on the turret (`$71C4-$7224`) clears a nonzero +6 (stops it) or, when it is zero, turns it one step. The byte is unrelated to x,
+which remains at +4; exact raster parity in a live startup is unverified.
 Placing: check funds, take T+4 colonists from free (`$6BF4`, `$6C92`), subtract cost T+6 from money, add to $142CA.
 Demolish (`$7372`): construction sites removable; ground clearing tiles $61, $94-$9B, $38 ($9E result); others msg 88;
 stored-type buildings reduce +E proportionally; farm tiles $41/$42 return 10 workers; warehouse tile $44 reduces stocks and
@@ -447,20 +456,23 @@ Each created record increments T+$A, T+$C and $142C2; CC tile gets +3=$FF; wareh
 ## 8. F-key screens (summary)
 - F1 `$B81C`: colony administrator: births/deaths, density = pop*100/(housing*50), seven category counts, morale text from
   $144EC (sign and |m|/100 vs 50), crime text from $142CE (<0, <=20, <=50, else). [V]
-- F2 `$BA1E`: finance report: $1433A, $1434E, $14362, $1437E columns. [V data, H labels]
-- F3 `$BD9E`: budget: tax $144FC, $142E2, $135B6, $14302, $14312, grant $135BE, $142EE. [H]
-- F4 `$C516`: unit/tank status (tank count $1429C, tech level, `$C5BE`). [H]
-- F5 `$D6BA`: research (scientists $13142, funds $142D2/$142D6/$142DE, invention bits $14472, selected item $1447A). [H]
-- F6 `$E1AA`: defence/intel (arrays $14254, $14274, $14294; $144CA; transfer of money to $1446A). [H]
+- F2 `$BA1E`: resource report: $1433A, $1434E, $14362, $1437E columns, rows air, food, fuel, power, ore (screens.md section 2). [V]
+- F3 `$BD9E`: budget: tax $144FC, $142E2, $135B6, $14302, $14312, grant $135BE, $142EE; field layout in screens.md section 2. [settled there]
+- F4 `$C516`: building counts, 32 type records via the pointers at $ED1E (screens.md section 2). An earlier line here called it a unit/tank status screen; `$C5BE` is the tank window. [corrected]
+- F5 `$D6BA`: research (tech level, laboratories, scientists $13142, grants $142D2/$142D6, status from progress $142DE, last invention string $1447A; screens.md section 2). [settled there]
+- F6 `$E1AA`: defence (arrays $14254, $14274, $14294 and the defence building counts; screens.md section 2). The intelligence level $144CA and the grant $1446A belong to the window `$E2D2` (screens.md section 6). [corrected]
 Icon routines at `$6BA2, $F176, $15ECA, $30FE, $CC8E/$D0D8 (trade, writes $144F8, retain %), $15CFE, $BAAE, $E2D2, $7E52/$15EF0`
-are UI handlers on the same state; only `$CC8E`/`$D0D8` (trade) and `$6BA2` (build selection into $142B2/$142B6) were traced. [H]
+are UI handlers on the same state; their traces are now in screens.md (sections 3-6 and 8-10), building.md (`$6BA2`) and game-proper.md (icon table).
 
 ---
 
 ## 9. Save format (Disk.4)
 Record +$10 = area A, 73 sectors (37376 bytes) at $39E3A: entity lists, object records, flag map, map rows
 (through $42E19 including the final row's two pad words, with slack to $4303A). Record +$14 = area B, 11 sectors ($1600 bytes) = $13034..$14633, i.e. the
-scenario block followed by the variable block verbatim. [V extents, H slack]
+scenario block followed by the variable block verbatim. [V extents. Slack: the absolute-address scan of Disk.1 finds only two
+instructions naming an address in `$42E1A-$43039`, `$2F70` and `$3014`, both the pointer's saved-background buffer `$42F88`
+(restore `$2F62`, save/draw `$3008`), so the saved bytes there are screen scratch; register-relative accesses were not excluded.
+STATIC 2026-11-28]
 The original load handler `$87DC` mode 2 copies the saved word `$1453E` into the disk-check request at `$8D00`; `$8A5A` compares it with the supplied scenario disk's header word at `+8`. It then reads `$135C2` as the scenario index and selects `$8F96 + index*$40` (`$888A-$88AA`). The supplied Disk.2 scenario blocks store their own index at offset `$58E`, which loads at `$135C2`. The loader writes `$8F96 + index*$40` to `$1453A` before loading selected scenario resources; this pointer is inside area B and changes the runtime state copy, not the input file. These are static Disk.1/Disk.2 findings. The remake activation uses the saved values as authoritative; map matching is advisory only when the saved index is invalid.
 Observation 2026-11-06 (Copperline, memory read after a UI "SAVE COMPLETE", slot 0 `REFRUN`): header record extents A 0-72, B 74-84; area A/B bytes captured from `$39E3A`/`$13034`. Object count word read 20, other entity counts 0. One capture only, not a persisted Disk.4; see [game-proper.md](game-proper.md) section 6.
 Status: `src/data/disk4-entities.ts` reads the section 3.8 lists from a decoded save as fixed slot arrays (raw bytes plus the documented fields only; read-only, synthetic tests, not wired). It records two static findings: the `+$14` long of every ship-list record is the per-cell flag-byte pointer (`$387E`/`$49E8` -> `$497E`, VERIFIED statically; later updates untraced), and a type 17 record has a 24-bit enemy-record address in `+$D..+$F` (no class/fuel; building-screens.md 3.6). Details in game-proper.md.

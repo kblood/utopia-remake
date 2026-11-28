@@ -39,6 +39,8 @@ The bit-derived rule ("exchanged exactly while bit 6 is set") is the brief's des
 
 Not checked: the in-game exit path, `$B0BE`, the scenario and load paths (`$88F0`, `$8828`), and whether the scenario path reloads the table. The emulator has not been run.
 
+**Correction (STATIC 2026-11-28, no emulator run).** The "can differ" consequence above does not hold on the map. It left out the other half of the menu pair: the exit `$802C` swaps again and sets bit 6 when `$144BB` is nonzero (`$8038`-`$8046`), after the entry's swap-back (`$7ECA`-`$7ED4`); a new game made inside the menu clears bit 6 with the table already restored. Outside the menu the original's table is exchanged exactly while bit 6 is set. See `HANDOFF-2026-11-13-weekly-transition.md` section 5.
+
 ## 4. Options for the user (decision needed; nothing changed for these)
 
 1. Keep the bit-derived view (as built). Simple, no format change, known divergence after menu entry or game over during an eclipse.
@@ -48,8 +50,8 @@ Not checked: the in-game exit path, `$B0BE`, the scenario and load paths (`$88F0
 ## 5. Unverified items
 
 - Whether the swapped pictures are visible on the map or the build menu during play (static reading only).
-- The exact invariant (above). The bit rule is a HYPOTHESIS in the notes, labelled as such.
-- Whether a new game (`$866E`/`$875C`) clears the table: not traced; the static reset does not touch the table.
+- The exact invariant (above): settled by static trace (STATIC 2026-11-28, the correction in section 3).
+- Whether a new game (`$866E`/`$875C`) clears the table: it does not, and the sheet entries are loaded only once at boot (`$1578E` -> `$7C4A`); the invariant holds anyway (same trace).
 - Event 14 (`$11058`), the boot exit (`$8040`) and the reconcile site (`$7ED4`) are listed in game-state.md 5.1 item 3; only the bit-derived view is implemented.
 
 ## 6. Repository state

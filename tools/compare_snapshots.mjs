@@ -1,0 +1,542 @@
+// Generic snapshot comparator: replays a capture of the running original (tools/copperline/snapshot.py) in the remake.
+//
+//   npm run build
+//   node tools/compare_snapshots.mjs <capture-run-dir> [--seed LABEL] [--until LABEL] [--each] [--list N]
+//
+// It seeds a real MapScene from the first snapshot (or --seed), the way test/invasion-original-compare.mjs and
+// test/production-original-compare.mjs do, advances it with ordinary MapScene.update() calls to every later snapshot, and
+// compares the whole state image ($13034..$14633), the object records, the cell flag bytes, the map words, the entity
+// lists, the mapped loop/system flags, the wave cursor and the random seed. It reports the FIRST divergence per region
+// and matched/total bytes per region.
+//
+// Inputs taken from the capture (so agreement on them is not evidence): the seed snapshot; the number of video frames of
+// every pass (run.json passTops); the pointer position; the recorded `$2DCC` draws (rng-tape-seg2.jsonl: caller D0 and TOD
+// byte; the result is recomputed by dist/game/original-rng.js and checked against the recorded seed and result); TOD/raster
+// rows if the capture has any. No button or key is replayed: a snapshot taken after a harness input step is not compared.
+// The scenario graphics, strings and start data come from original/utopia-whdload Disk.1/Disk.2 (scenario 0, tutorial).
+//
+// Exit code: 0 every compared byte matches and the draws replayed in order; 1 at least one divergence; 2 the comparison
+// could not run (usage, missing files, malformed or unsupported capture). Only compared scalars are printed. Read only.
+//
+// Pacing caveat: all video frames of a pass are given to the remake as VBLs before its pass body, while the original takes
+// them while the pass body runs. A day or the `$2D` special bit that falls due in those frames can be consumed one pass
+// apart.
+
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { loadRawRngRows } from "../test/original-rng-capture.mjs";
+import { RASTER_SITES, RNG_SITES, TOD_SITES, checkSiteTable, resolveSiteName, verifySiteBindings } from "../test/invasion-capture-contract.mjs";
+import * as lib from "./snapshot_compare_lib.mjs";
+
+const {
+  CompareError, hex, STATE_BASE, STATE_BYTES, SEED_ADDR, CURSOR_ADDR, FLAGS_BASE, FLAGS_BYTES, EFFECT_COUNT_ADDR, SPAWNER_GROUP_ADDR,
+  POINTER_ADDR, LISTS_BASE, OBJ_BASE, OBJ_BYTES, FLAG_BASE, FLAG_ROW, FLAG_BYTES, MAP_BASE, MAP_ROWS, MAP_COLS, MAP_ROW_WORDS, MAP_BYTES, LISTS,
+  COMPARE, DERIVED, EXCLUDED, UNMODELLED,
+} = lib;
+
+const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const MODE_CODE = { select: 1, build: 2, demolish: 3 };
+const LIST_BYTES = OBJ_BASE - LISTS_BASE;
+
+// Call sites of `$2DCC` by return address -> remake method. The invasion contract's audited table, plus the sites only
+// test/production-original-compare.mjs lists and the new-game marker draw `$1148A`.
+const EXTRA_SITES = [[0xa7c0, "walkEntry"], [0xa7d2, "walkEntry"], [0xa854, "marketWalk"], [0x9bd2, "births"], [0x9cb6, "deaths"], [0x10bee, "crimeMonthly"], [0xa3fe, "production"], [0x1148a, "initializeScenarioAppearance"]];
+function rngSites() {
+  const sites = new Map(Object.values(RNG_SITES).map((s) => [s.ret, s.fn]));
+  for (const [ret, fn] of EXTRA_SITES) {
+    if (sites.has(ret) && sites.get(ret) !== fn) throw new CompareError("internal", `site tables disagree about ${hex(ret)}: ${sites.get(ret)} / ${fn}`);
+    sites.set(ret, fn);
+  }
+  return sites;
+}
+
+// ---- capture -------------------------------------------------------------------------------------------------------------
+
+function readJson(file) {
+  let text;
+  try { text = fs.readFileSync(file, "utf8"); } catch (e) { throw new CompareError("capture", `${path.basename(file)} cannot be read (${e.code ?? e.message})`); }
+  try { return JSON.parse(text); } catch (e) { throw new CompareError("capture", `${path.basename(file)}: not JSON (${e.message})`); }
+}
+function readJsonl(file) {
+  if (!fs.existsSync(file)) return [];
+  return fs.readFileSync(file, "utf8").split(/\r?\n/).filter((l) => l.trim() !== "").map((l, i) => {
+    try { return JSON.parse(l); } catch (e) { throw new CompareError("capture", `${path.basename(file)} line ${i + 1}: not JSON`); }
+  });
+}
+
+export function loadCapture(dir) {
+  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) throw new CompareError("capture", `${dir} is not a directory`);
+  const run = readJson(path.join(dir, "run.json"));
+  if (!Array.isArray(run.snapshots) || !Array.isArray(run.passTops) || !Array.isArray(run.steps)) throw new CompareError("capture", "run.json needs snapshots, passTops and steps");
+  if (run.snapshots.length === 0) throw new CompareError("unsupported", `run.json lists no snapshot${run.completed === false ? " (the run did not complete)" : ""}`);
+  const inputs = lib.inputsBeforeSnapshots(run.steps, run.snapshots.length);
+  const snapshots = run.snapshots.map((entry, i) => {
+    if (typeof entry.file !== "string" || path.basename(entry.file) !== entry.file) throw new CompareError("capture", `run.json snapshot ${i}: bad file name`);
+    const snap = lib.parseSnapshot(readJson(path.join(dir, entry.file)), entry.file);
+    // run.json carries pc / atPassTop also for the invasion-shaped files, which do not hold them.
+    for (const key of ["label", "pass", "frame", "atPassTop", "pc"]) if (entry[key] !== undefined) snap[key] = entry[key];
+    snap.inputs = inputs[i];
+    return snap;
+  });
+  const tapeFile = path.join(dir, "rng-tape-seg2.jsonl");
+  let rows = null;
+  if (fs.existsSync(tapeFile)) {
+    let raw;
+    try { raw = loadRawRngRows([tapeFile]); } catch (e) { throw new CompareError("tape", e.message); }
+    const passOf = new Map(readJsonl(tapeFile).filter((r) => r.ev === "rng").map((r) => [r.n, r.pass]));
+    rows = raw.map((r) => ({ ...r, pass: passOf.get(r.n) }));
+  }
+  return { dir, run, snapshots, rows, tod: readJsonl(path.join(dir, "tape-tod.jsonl")), raster: readJsonl(path.join(dir, "tape-raster.jsonl")) };
+}
+
+// ---- engine ----------------------------------------------------------------------------------------------------------------
+
+export async function loadEngine() {
+  const disk1Path = path.join(root, "original", "utopia-whdload", "Disk.1");
+  const disk2Path = path.join(root, "original", "utopia-whdload", "Disk.2");
+  if (!fs.existsSync(disk1Path) || !fs.existsSync(disk2Path)) throw new CompareError("original-input", "original/utopia-whdload/Disk.1 and Disk.2 are required");
+  if (!fs.existsSync(path.join(root, "dist", "game", "map.js"))) throw new CompareError("build", "dist/ is missing: run npm run build first");
+  const mod = (p) => import(pathToFileURL(path.join(root, "dist", p)).href);
+  const disk1 = new Uint8Array(fs.readFileSync(disk1Path));
+  const disk2 = new Uint8Array(fs.readFileSync(disk2Path));
+  checkSiteTable();
+  try { verifySiteBindings(disk1); } catch (e) { throw new CompareError("original-input", e.message); }
+  const [scenario, sprites, strings, state, world, map, cellFlags, scene, rng] = await Promise.all([
+    mod("data/scenario.js"), mod("data/sprites.js"), mod("data/gamestrings.js"), mod("game/state.js"), mod("game/world.js"), mod("game/map.js"),
+    mod("game/cell-flags.js"), mod("game/disk4-scene.js"), mod("game/original-rng.js"),
+  ]);
+  if (cellFlags.CELL_FLAG_BASE !== FLAG_BASE || cellFlags.CELL_FLAG_BYTES !== FLAG_BYTES || scenario.MAP_WIDTH !== MAP_COLS || scenario.MAP_HEIGHT !== MAP_ROWS) {
+    throw new CompareError("layout", "the remake's cell flag / map layout differs from the one this comparator assumes");
+  }
+  const record = scenario.readScenarioRecords(disk2)[0];
+  return {
+    disk1, disk2, record,
+    tiles: scenario.loadTileSet(disk1, disk2, record).tiles,
+    sprites: sprites.loadSprites(disk1, disk2, record),
+    strings: new strings.GameStrings(disk1, 0),
+    loadMap: () => scenario.loadMap(disk2, record),
+    GameState: state.GameState, World: world.World, MapScene: map.MapScene,
+    readSavedView: scene.readSavedView, readSavedMarkers: scene.readSavedMarkers,
+    OriginalRngModel: rng.OriginalRngModel,
+  };
+}
+
+/** Why a snapshot cannot seed a scene, or null. */
+export function seedProblem(snap) {
+  if (snap.atPassTop !== true) return "it is not at a pass top";
+  for (const [name, addr, len] of lib.SEED_AREAS) if (!snap.covered(addr, len)) return `it does not cover the ${name}`;
+  for (const [key, l] of Object.entries(LISTS)) {
+    for (let i = 0; i < l.count; i++) if (snap.byte(l.first + i * l.stride) !== 0) return `the ${l.title} list is not empty (${key} slot ${i}); there is no seeding path for it`;
+  }
+  for (const addr of [0x1429c, 0x1429e, 0x142a2, 0x142a4, EFFECT_COUNT_ADDR]) if (snap.word(addr) !== 0) return `count word ${hex(addr)} is not zero`;
+  if (snap.byte(0x156a9) & 0x04) return "the game is paused";
+  if (snap.byte(0x156a8) & 0x10) return "the dialog / build-menu freeze is set";
+  if (snap.byte(0x14591) !== MODE_CODE.select) return "the map click mode is not select";
+  return null;
+}
+
+function seedScene(engine, snap, rng, hardware, vblPerPass) {
+  const state = new engine.GameState(engine.disk2, engine.record.block);
+  const world = new engine.World(state, engine.loadMap());
+  state.restore(snap.bytes(STATE_BASE, STATE_BYTES));
+  const view = engine.readSavedView(state);
+  if (view.clamped) throw new CompareError("unsupported", `${snap.what}: the view words lie outside the legal origin range`);
+  const pins = engine.readSavedMarkers(state);
+  if (!pins.ok) throw new CompareError("unsupported", `${snap.what}: ${pins.error.message}`);
+  world.objects.set(snap.bytes(OBJ_BASE, OBJ_BYTES));
+  world.objectCount = state.word(0x142c2);
+  world.cellFlags.set(snap.bytes(FLAG_BASE, FLAG_BYTES));
+  for (let y = 0; y < MAP_ROWS; y++) for (let x = 0; x < MAP_COLS; x++) world.cells[y * MAP_COLS + x] = snap.word(MAP_BASE + 2 * (y * MAP_ROW_WORDS + x));
+  // The scene is built after the state is seeded (the alien handle is hydrated from $144A8 in the constructor).
+  const scene = new engine.MapScene(engine.disk1, engine.tiles, world, engine.strings, { sprites: engine.sprites, vblPerPass, simulation: { rng, hardware } });
+  if (!scene.objects || !scene.enemies) throw new CompareError("internal", "the scene has no object layer / enemy system");
+  const sim = scene.sim;
+  sim.sysFlags = snap.byte(0x156aa);
+  sim.paused = false;
+  sim.blastMark = (snap.byte(0x156a9) & 0x20) !== 0;
+  sim.dayQueued = (snap.byte(0x156a8) & 0x80) !== 0;
+  scene.objects.units.clock.sub = snap.byte(0x144c9);
+  sim.aliens.restoreSpawner(snap.byte(SPAWNER_GROUP_ADDR), snap.word(CURSOR_ADDR));
+  scene.scrollX = view.x;
+  scene.scrollY = view.y;
+  scene.objects.restoreMarkers(pins.value);
+  // Raw +$16 of every fixed enemy slot, free ones included (enemies.md 3b): the slot owns the pointer.
+  for (let i = 0; i < LISTS.enemyGround.count; i++) scene.enemies.groundFlagPointers[i] = snap.long(LISTS.enemyGround.first + i * LISTS.enemyGround.stride + 0x16);
+  for (let i = 0; i < LISTS.enemyAir.count; i++) scene.enemies.airFlagPointers[i] = snap.long(LISTS.enemyAir.first + i * LISTS.enemyAir.stride + 0x16);
+  return scene;
+}
+
+// ---- images of one side ------------------------------------------------------------------------------------------------------
+
+const putBytes = (image, at, value, width) => { for (let i = 0; i < width; i++) image[at + i] = Math.floor(value / 256 ** (width - 1 - i)) & 0xff; };
+
+function stateImage(scene, cp) {
+  const image = scene.world.state.snapshot();
+  const status = new Uint8Array(STATE_BYTES); // COMPARE
+  const derive = (addr, value, width = 1) => {
+    putBytes(image, addr - STATE_BASE, value, width);
+    status.fill(DERIVED, addr - STATE_BASE, addr - STATE_BASE + width);
+  };
+  derive(0x144c9, cp.passClock.sub);
+  derive(0x144e4, cp.view.x, 2);
+  derive(0x144e6, cp.view.y, 2);
+  cp.markers.forEach((m, i) => {
+    if (m.y !== 0xff) derive(0x14540 + 10 * i + 1, m.x);
+    derive(0x14540 + 10 * i + 2, m.y);
+  });
+  derive(0x14591, MODE_CODE[scene.controls.mode] ?? 0xff);
+  const date = cp.time.dateText;
+  if (date.length !== 10) throw new CompareError("internal", `dateText() returned ${date.length} characters, expected 10`);
+  for (let i = 0; i < 10; i++) derive(0x14594 + i, date.charCodeAt(i));
+  status[0x14590 - STATE_BASE] = EXCLUDED; // pacing input, checked as a premise
+  return { image, status };
+}
+
+/** The remake's bytes of the entity lists, laid out as in the original, with what it holds marked per byte. */
+function listImage(snap, cp) {
+  const image = new Uint8Array(LIST_BYTES);
+  const status = new Uint8Array(LIST_BYTES).fill(UNMODELLED);
+  const eachList = (l, slots, encode, always) => {
+    for (let i = 0; i < l.count; i++) {
+      const at = l.first - LISTS_BASE + i * l.stride;
+      const record = slots[i];
+      const originalType = snap.byte(l.first + i * l.stride);
+      image[at] = record ? record.type & 0xff : 0;
+      status[at] = COMPARE;
+      const put = (offset, value, width = 1) => {
+        if (value === null || value === undefined) return;
+        putBytes(image, at + offset, value < 0 ? value + 256 ** width : value, width);
+        status.fill(record && originalType !== 0 ? COMPARE : EXCLUDED, at + offset, at + offset + width);
+      };
+      if (record) encode(record, put);
+      else if (originalType !== 0) status.fill(EXCLUDED, at + 1, at + l.stride); // only the occupancy byte is compared
+      if (always) {
+        const [offset, value, width] = always(i);
+        putBytes(image, at + offset, value, width);
+        status.fill(COMPARE, at + offset, at + offset + width);
+      }
+    }
+  };
+  const common = (r, put) => {
+    [[1, r.x], [2, r.y], [3, r.dx], [4, r.dy], [5, r.dir], [8, r.hp], [0xa, r.tech], [0xb, r.targetX], [0xc, r.targetY]].forEach(([o, v]) => put(o, v));
+  };
+  const tank = (r, put) => {
+    common(r, put);
+    put(6, r.vx); put(7, r.vy); put(9, r.control);
+    r.recent.forEach((v, k) => put(0x10 + k, v));
+    put(0x14, r.reservation?.pointer, 4);
+  };
+  const enemy = (r, put) => {
+    common(r, put);
+    put(6, r.vx); put(7, r.vy);
+    put(9, r.list === "ground" ? (r.waiting ? 0x80 : 0) | (r.mode & 0x7f) : r.mode);
+    put(0xd, r.steps); put(0xe, r.bombChance); put(0xf, r.damage);
+    if (r.list === "ground") r.recent.forEach((v, k) => put(0x10 + k, v));
+    else put(0x10, r.lift);
+    put(0x13, r.crusher ? (r.crusher.toggle ? 0x80 : 0) | r.crusher.counter : r.aux);
+    put(0x14, r.crusher ? r.crusher.anim : r.byte14);
+    put(0x15, r.byte15);
+  };
+  const ship = (r, put) => {
+    common(r, put);
+    put(9, r.mode); put(0x10, r.lift);
+    if (r.kind === "ship") { put(0xd, r.cls); put(0xe, r.fuel, 2); }
+    else put(0xd, r.target ? r.target.address : null, 3);
+    if (r.extra) { put(6, r.extra.vx); put(7, r.extra.vy); put(0x11, r.extra.next); put(0x12, r.extra.turn); put(0x14, r.extra.reservation?.pointer, 4); }
+  };
+  const effect = (r, put) => { put(1, r.x); put(2, r.y); put(5, r.frame); put(6, r.lift); };
+  eachList(LISTS.effects, cp.queues.effectSlots, effect);
+  eachList(LISTS.enemyAir, cp.enemies.air, enemy, (i) => [0x16, cp.enemies.airFlagPointers[i] >>> 0, 4]);
+  eachList(LISTS.enemyGround, cp.enemies.ground, enemy, (i) => [0x16, cp.enemies.groundFlagPointers[i] >>> 0, 4]);
+  eachList(LISTS.ships, cp.ships, ship);
+  eachList(LISTS.tanks, cp.tanks, tank);
+  return { image, status };
+}
+
+function describeListByte(addr) {
+  for (const l of Object.values(LISTS)) {
+    const offset = addr - l.first;
+    if (offset >= 0 && offset < l.count * l.stride) return `${l.title} slot ${Math.floor(offset / l.stride)} +$${(offset % l.stride).toString(16).toUpperCase()}`;
+  }
+  return "effect list header";
+}
+
+const FLAG_FIELDS = [
+  { addr: 0x156a8, name: "bit 7 day queued", orig: (s) => (s.byte(0x156a8) >> 7) & 1, mine: (c) => Number(c.time.dayQueued) },
+  { addr: 0x156a9, name: "bit 2 paused", orig: (s) => (s.byte(0x156a9) >> 2) & 1, mine: (c) => Number(c.time.paused) },
+  { addr: 0x156a9, name: "bit 5 blast mark", orig: (s) => (s.byte(0x156a9) >> 5) & 1, mine: (c) => Number(c.time.blastMark) },
+  { addr: 0x156a9, name: "bit 6 enemy tick", orig: (s) => (s.byte(0x156a9) >> 6) & 1, mine: (c) => Number(c.passClock.enemyTick), afterSeed: true },
+  { addr: 0x156a9, name: "bit 7 move tick", orig: (s) => (s.byte(0x156a9) >> 7) & 1, mine: (c) => Number(c.passClock.moveTick), afterSeed: true },
+  { addr: 0x156aa, name: "system flags", orig: (s) => s.byte(0x156aa), mine: (c) => c.time.sysFlags & 0xff },
+  { addr: 0x156ae, name: "effect count, high byte", orig: (s) => s.byte(0x156ae), mine: (c) => c.queues.effectCount >> 8 },
+  { addr: 0x156af, name: "effect count, low byte", orig: (s) => s.byte(0x156af), mine: (c) => c.queues.effectCount & 0xff },
+  { addr: SPAWNER_GROUP_ADDR, name: "spawner group", orig: (s) => s.byte(SPAWNER_GROUP_ADDR), mine: (c, scene) => scene.sim.aliens.spawner.groupIndex },
+];
+// Bits of $156A8..$156B3 the comparison does not hold, per byte offset.
+const UNMAPPED_MASK = [0x7f, 0x1b, 0x00, 0xff, 0xff, 0xff, 0x00, 0x00, 0xff, 0xff, 0x00, 0xff];
+
+function regions() {
+  const make = (id, title, base, length, describe, addrOf) => lib.createRegion({ id, title, base, length, describe, addrOf });
+  return {
+    state: make("state", "state image $13034-$14633", STATE_BASE, STATE_BYTES, (addr, orig, mine) => lib.describeStateByte(addr, orig, mine)),
+    objects: make("objects", "object records $3B466", OBJ_BASE, OBJ_BYTES, (addr) => `object record ${Math.floor((addr - OBJ_BASE) / 8)} +${(addr - OBJ_BASE) % 8}`),
+    flags: make("flags", "cell flag bytes $3D3A6", FLAG_BASE, FLAG_BYTES, (addr) => `flag byte of cell ${(addr - FLAG_BASE) % FLAG_ROW},${Math.floor((addr - FLAG_BASE) / FLAG_ROW)}`),
+    map: make("map", "map words $3F256", MAP_BASE, MAP_BYTES, (addr, orig, mine) => {
+      const at = addr - MAP_BASE, word = at & ~1, cell = at >> 1;
+      const value = (img) => ((img[word] << 8) | img[word + 1]);
+      return `map word of cell ${cell % MAP_ROW_WORDS},${Math.floor(cell / MAP_ROW_WORDS)} (original ${hex(value(orig), 4)}, remake ${hex(value(mine), 4)})`;
+    }),
+    lists: make("lists", "entity lists $39D42-$3B465", LISTS_BASE, LIST_BYTES, (addr) => describeListByte(addr)),
+    loop: make("loop", "mapped loop/system fields $156A8-$156B2 (counted per field)", FLAGS_BASE, FLAG_FIELDS.length, (addr, o, m, i) => FLAG_FIELDS[i].name, (i) => FLAG_FIELDS[i].addr),
+    cursor: make("cursor", "wave cursor $12A94", CURSOR_ADDR, 2, () => "wave queue cursor"),
+    seed: make("seed", "random seed $2EA0 (remake side: replayed model)", SEED_ADDR, 4, () => "random seed"),
+  };
+}
+
+/** Both sides of every region the snapshot covers. */
+function images(snap, scene, replaySeed, isSeed) {
+  const cp = scene.captureCheckpoint({ includeObjectRecords: false, includeCells: false });
+  const out = {};
+  const add = (id, base, length, mine, status) => { if (snap.covered(base, length)) out[id] = { orig: snap.bytes(base, length).slice(), mine, status: status ?? new Uint8Array(length) }; };
+  const state = stateImage(scene, cp);
+  add("state", STATE_BASE, STATE_BYTES, state.image, state.status);
+  add("objects", OBJ_BASE, OBJ_BYTES, scene.world.objects.slice());
+  add("flags", FLAG_BASE, FLAG_BYTES, scene.world.cellFlags.slice());
+  const map = new Uint8Array(MAP_BYTES), mapStatus = new Uint8Array(MAP_BYTES);
+  for (let y = 0; y < MAP_ROWS; y++) {
+    for (let x = 0; x < MAP_ROW_WORDS; x++) {
+      const at = 2 * (y * MAP_ROW_WORDS + x);
+      if (x >= MAP_COLS) { mapStatus[at] = mapStatus[at + 1] = UNMODELLED; continue; }
+      putBytes(map, at, scene.world.cells[y * MAP_COLS + x], 2);
+    }
+  }
+  add("map", MAP_BASE, MAP_BYTES, map, mapStatus);
+  if (snap.covered(LISTS_BASE, LIST_BYTES)) { const lists = listImage(snap, cp); add("lists", LISTS_BASE, LIST_BYTES, lists.image, lists.status); }
+  if (snap.covered(FLAGS_BASE, FLAGS_BYTES)) {
+    out.loop = {
+      orig: Uint8Array.from(FLAG_FIELDS, (f) => f.orig(snap)),
+      mine: Uint8Array.from(FLAG_FIELDS, (f) => f.mine(cp, scene)),
+      status: Uint8Array.from(FLAG_FIELDS, (f) => (isSeed && f.afterSeed ? EXCLUDED : COMPARE)),
+    };
+  }
+  const cursor = new Uint8Array(2);
+  putBytes(cursor, 0, scene.sim.aliens.spawner.cursor, 2);
+  add("cursor", CURSOR_ADDR, 2, cursor);
+  if (replaySeed !== null) { const seed = new Uint8Array(4); putBytes(seed, 0, replaySeed, 4); add("seed", SEED_ADDR, 4, seed); }
+  return out;
+}
+
+// ---- run -------------------------------------------------------------------------------------------------------------------
+
+function selectCheckpoints(capture, seedLabel, untilLabel) {
+  const index = (label) => {
+    const i = capture.snapshots.findIndex((s) => s.label === label);
+    if (i < 0) throw new CompareError("usage", `no snapshot labelled ${label} (have: ${capture.snapshots.map((s) => s.label).join(", ")})`);
+    return i;
+  };
+  const from = seedLabel === undefined ? 0 : index(seedLabel);
+  const to = untilLabel === undefined ? capture.snapshots.length - 1 : index(untilLabel);
+  const seed = capture.snapshots[from];
+  const problem = seedProblem(seed);
+  if (problem) throw new CompareError("unsupported", `${seed.what} cannot seed a scene: ${problem}`);
+  const targets = [], skipped = [];
+  for (const snap of capture.snapshots.slice(from + 1, to + 1)) {
+    if (snap.inputs !== seed.inputs) { skipped.push({ snap, reason: "the harness applied input between the seed and it; only idle input is replayed" }); continue; }
+    const at = lib.checkpointPass(snap);
+    if (!at.ok) { skipped.push({ snap, reason: at.reason }); continue; }
+    if (at.pass < seed.pass) { skipped.push({ snap, reason: "earlier than the seed" }); continue; }
+    targets.push({ snap, pass: at.pass, midPass: at.midPass });
+  }
+  targets.sort((a, b) => a.pass - b.pass);
+  return { seed, targets, skipped };
+}
+
+export function runComparison(engine, capture, { seedLabel, untilLabel } = {}) {
+  const { seed, targets, skipped } = selectCheckpoints(capture, seedLabel, untilLabel);
+  if (targets.length === 0) throw new CompareError("unsupported", `no comparable snapshot after ${seed.label}`);
+  if (capture.rows === null) throw new CompareError("unsupported", "the capture has no rng-tape-seg2.jsonl (record it with --tape)");
+  const lastPass = targets[targets.length - 1].pass;
+  const plan = lib.passPlan(capture.run.passTops, seed.pass, lastPass);
+  const vblPerPass = plan.reduce((v, p) => Math.max(v, p.frames), 1);
+  const rows = capture.rows.filter((r) => Number.isInteger(r.pass) && r.pass >= seed.pass);
+  const seedValue = seed.covered(SEED_ADDR, 4) ? seed.long(SEED_ADDR) : rows[0]?.seedBefore ?? null;
+  const replay = lib.createRngReplay({ rows, sites: rngSites(), model: new engine.OriginalRngModel(seedValue ?? 0) });
+  replay.pass = seed.pass;
+
+  // TOD / raster rows (invasion shapes): consumed in order, matched by site table and pass.
+  const hardwareProblems = [];
+  const hardwareReader = (kind, tape, sites) => {
+    const list = tape.filter((r) => r.pass >= seed.pass);
+    let next = 0;
+    return () => {
+      const row = list[next];
+      const label = row ? resolveSiteName(sites, row.site) : null;
+      if (!row || row.pass !== replay.pass || label === null) {
+        hardwareProblems.push(`pass ${replay.pass}: the remake read ${kind}; ${row ? `the next recorded read is ${row.site} in pass ${row.pass}` : "the capture has no further recorded read"}`);
+        return 0;
+      }
+      next++;
+      return row.value;
+    };
+  };
+  const hardware = { todLow: hardwareReader("TOD", capture.tod, TOD_SITES), rasterParity: hardwareReader("raster parity", capture.raster, RASTER_SITES) };
+  const rng = (range) => replay.adapter(range);
+  const scene = seedScene(engine, seed, rng, hardware, vblPerPass);
+
+  const model = () => (seedValue === null ? null : replay.seed);
+  const totals = regions();
+  const readBack = regions();
+  const seedImages = images(seed, scene, model(), true);
+  for (const [id, img] of Object.entries(seedImages)) {
+    lib.addCheckpoint(readBack[id], { at: seed.pass, orig: img.orig, mine: img.mine, seedOrig: img.orig, seedMine: img.mine, status: img.status });
+  }
+
+  const pointer = seed.covered(POINTER_ADDR, 4) ? [seed.word(POINTER_ADDR), seed.word(POINTER_ADDR + 2)] : [160, 100];
+  const input = () => ({ leftButton: false, rightButton: false, pointerX: pointer[0], pointerY: pointer[1], keys: [] });
+  const premises = { countdown: [], pointerMoved: [] };
+  const unmappedFlags = new Map();
+  const results = [];
+  let pass = seed.pass;
+  let planAt = 0;
+  for (const target of targets) {
+    for (; pass < target.pass; pass++, planAt++) {
+      const frames = plan[planAt].frames;
+      replay.pass = pass;
+      // The loop's phase is set so that exactly the recorded number of video updates completes this pass.
+      scene.loop.restoreAt(scene.loop.passes * vblPerPass + (vblPerPass - frames));
+      const before = scene.loop.passes;
+      for (let k = 1; k <= frames; k++) {
+        scene.update(input());
+        if (scene.loop.passes !== before + (k === frames ? 1 : 0)) throw new CompareError("internal", `pacing failed at pass ${pass}, update ${k}/${frames}`);
+      }
+      if (scene.controls.menuVisible) throw new CompareError("internal", `the remake opened a modal menu at pass ${pass}`);
+      replay.endPass(pass);
+    }
+    const snap = target.snap;
+    const now = images(snap, scene, model(), false);
+    const diffs = {};
+    for (const [id, img] of Object.entries(now)) {
+      const at = seedImages[id];
+      if (!at) continue;
+      diffs[id] = lib.addCheckpoint(totals[id], { at: target.pass, orig: img.orig, mine: img.mine, seedOrig: at.orig, seedMine: at.mine, status: img.status });
+    }
+    if (snap.covered(0x14590, 1)) premises.countdown.push({ pass: target.pass, label: snap.label, orig: snap.byte(0x14590), mine: scene.world.state.byte(0x14590), midPass: target.midPass });
+    if (snap.covered(POINTER_ADDR, 4) && (snap.word(POINTER_ADDR) !== pointer[0] || snap.word(POINTER_ADDR + 2) !== pointer[1])) premises.pointerMoved.push(snap.label);
+    if (snap.covered(FLAGS_BASE, FLAGS_BYTES)) {
+      UNMAPPED_MASK.forEach((mask, i) => {
+        const changed = (snap.byte(FLAGS_BASE + i) ^ seed.byte(FLAGS_BASE + i)) & mask;
+        if (changed) unmappedFlags.set(FLAGS_BASE + i, (unmappedFlags.get(FLAGS_BASE + i) ?? 0) | changed);
+      });
+    }
+    results.push({ pass: target.pass, label: snap.label, midPass: target.midPass, diffs, drawsMatched: replay.matched, covered: Object.keys(diffs) });
+  }
+  const expectedDraws = rows.filter((r) => r.pass < lastPass).length;
+  const diverged = Object.values(totals).some((r) => r.diffAddresses.size > 0) || replay.divergence !== null || replay.matched !== expectedDraws
+    || hardwareProblems.length > 0 || premises.countdown.some((c) => c.orig !== c.mine);
+  return { seed, results, skipped, totals, readBack, replay, expectedDraws, hardwareProblems, premises, unmappedFlags, plan, vblPerPass, pointer, diverged };
+}
+
+export function report(capture, r, { list = 0 } = {}, print = console.log) {
+  const frames = new Map();
+  for (const p of r.plan) frames.set(p.frames, (frames.get(p.frames) ?? 0) + 1);
+  print(`capture ${path.basename(capture.dir)}: seed ${r.seed.label} (pass ${r.seed.pass}, frame ${r.seed.frame}); ${r.results.length} checkpoint(s); ${r.plan.length} pass(es) replayed with recorded lengths ${[...frames].sort((a, b) => a[0] - b[0]).map(([f, n]) => `${f} VBL x${n}`).join(", ")}; idle pointer ${r.pointer.join(",")}`);
+  for (const s of r.skipped) print(`not compared: ${s.snap.label} (${s.reason})`);
+
+  const readBack = Object.values(r.readBack).filter((x) => x.diffAddresses.size > 0);
+  print(`seed read-back (remake right after seeding against the seed snapshot): ${readBack.length === 0 ? "every compared byte equal" : "DIFFERENCES"}`);
+  for (const x of readBack) print(`  ${x.title}: ${x.diffAddresses.size} byte(s); first ${lib.formatDiff(x.first)}`);
+
+  print("checkpoints (differing compared bytes per region; regions not listed are equal):");
+  for (const c of r.results) {
+    const diffs = Object.entries(c.diffs).filter(([, n]) => n > 0).map(([id, n]) => `${id} ${n}`);
+    const partial = Object.keys(r.totals).filter((id) => !c.covered.includes(id));
+    print(`  pass ${c.pass} ${c.label}${c.midPass ? " (mid-pass stop after $99C4, compared at the end of that pass)" : ""}: ${diffs.join(", ") || "equal"}; draws replayed so far ${c.drawsMatched}${partial.length ? `; not dumped: ${partial.join(", ")}` : ""}`);
+  }
+
+  print("first divergence per region:");
+  for (const x of Object.values(r.totals)) {
+    if (x.diffAddresses.size === 0) { print(`  ${x.title}: none`); continue; }
+    print(`  ${x.title}: ${lib.formatDiff(x.first)}`);
+    print(`    ${x.diffAddresses.size} address(es) differ at one or more checkpoints: ${lib.ranges(new Set([...x.diffAddresses.values()].map((d) => d.addr)))}`);
+    if (list > 0) for (const d of [...x.diffAddresses.values()].slice(0, list)) print(`      ${lib.formatDiff(d)}`);
+  }
+  const d = r.replay.divergence;
+  print(`random draws: ${r.replay.matched}/${r.expectedDraws} recorded draws taken in order with matching pass, caller, range, seed and result; remake draw calls ${r.replay.calls}; ${d ? `FIRST DIVERGENCE in pass ${d.pass}: ${d.message} (later draws returned 0)` : "no divergence"}`);
+  for (const [ret, fn] of r.replay.unmappedSites) print(`  call site ${hex(ret)} is in no site table: matched by pass and range only (remake caller ${fn})`);
+  if (r.hardwareProblems.length) print(`hardware reads: ${r.hardwareProblems.length} mismatch(es); first: ${r.hardwareProblems[0]}`);
+
+  const bad = r.premises.countdown.filter((c) => c.orig !== c.mine);
+  print(`premise $14590 frame countdown (paced from the capture, not counted): ${bad.length === 0 ? `equal at ${r.premises.countdown.length}/${r.premises.countdown.length} checkpoints` : `DIFFERS at ${bad.map((c) => `pass ${c.pass} ${c.label} (original ${c.orig}, remake ${c.mine})`).join("; ")}`}`);
+  print(`premise idle pointer: ${r.premises.pointerMoved.length === 0 ? "the original's pointer words equal the seed's at every checkpoint that holds them" : `the original's pointer differs at ${r.premises.pointerMoved.join(", ")}`}`);
+  const flags = [...r.unmappedFlags].map(([a, m]) => `${hex(a)} mask ${hex(m, 2)}`);
+  print(`unmapped bits of $156A8-$156B3 the original changed (not compared): ${flags.join(", ") || "none"}`);
+  const unmodelled = Object.values(r.totals).filter((x) => x.unmodelledChanged.size > 0);
+  print("unmodelled bytes the original changed since the seed (the remake holds no such byte; not compared):");
+  if (unmodelled.length === 0) print("  none");
+  for (const x of unmodelled) print(`  ${x.title}: ${x.unmodelledChanged.size} address(es): ${lib.ranges(x.unmodelledChanged.keys())}`);
+  print("exclusions: $14590 (pacing input); $161A6 pointer (input); free entity slots except occupancy and enemy +$16; fields of a slot only one side occupies; $156A9 bits 6/7 at the seed.");
+  print("derived (remake value built from state held outside the original layout, counted): $144C9, $144E4-$144E7, $14540 marker +1/+2, $14591, $14594-$1459D date text.");
+  const fields = [...new Set([...r.totals.state.activeAddresses].sort((a, b) => a - b).map((a) => {
+    const f = lib.stateField(a);
+    return f ? `${hex(f.start - f.index * f.width)} ${f.name}` : `${hex(a)} (unnamed)`;
+  }))];
+  print(`state image fields that changed since the seed on either side (where a match says something): ${fields.join("; ") || "none"}`);
+  print("summary (byte-checkpoints):");
+  for (const x of Object.values(r.totals)) print(`  ${lib.summaryLine(x)}`);
+  print(r.diverged ? "RESULT: DIVERGENCE (see above)" : "RESULT: every compared byte matches at every compared checkpoint");
+}
+
+export async function main(argv, print = console.log) {
+  const options = { list: 0, each: false };
+  let dir;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    const value = () => { if (i + 1 >= argv.length) throw new CompareError("usage", `${a} needs a value`); return argv[++i]; };
+    if (a === "--seed") options.seedLabel = value();
+    else if (a === "--until") options.untilLabel = value();
+    else if (a === "--list") { options.list = Number(value()); if (!Number.isInteger(options.list) || options.list < 0) throw new CompareError("usage", "--list needs a non-negative integer"); }
+    else if (a === "--each") options.each = true;
+    else if (a.startsWith("--") || dir !== undefined) throw new CompareError("usage", `unexpected argument ${a}`);
+    else dir = a;
+  }
+  if (dir === undefined) throw new CompareError("usage", "usage: node tools/compare_snapshots.mjs <capture-run-dir> [--seed LABEL] [--until LABEL] [--each] [--list N]");
+  const capture = loadCapture(path.resolve(dir));
+  const engine = await loadEngine();
+  if (!options.each) {
+    const result = runComparison(engine, capture, options);
+    report(capture, result, options, print);
+    return result.diverged ? 1 : 0;
+  }
+  // --each: seed at every snapshot that can seed a scene and compare up to the next comparable one, so that one early
+  // divergence does not carry into later intervals. State the remake keeps outside the seeded bytes starts fresh each time.
+  if (options.seedLabel !== undefined || options.untilLabel !== undefined) throw new CompareError("usage", "--each cannot be combined with --seed or --until");
+  let diverged = false, intervals = 0;
+  const comparable = capture.snapshots.filter((s) => lib.checkpointPass(s).ok);
+  for (let i = 0; i + 1 < comparable.length; i++) {
+    const a = comparable[i], b = comparable[i + 1];
+    if (seedProblem(a)) { print(`interval ${a.label} -> ${b.label}: not run (${seedProblem(a)})`); continue; }
+    if (lib.checkpointPass(b).pass <= a.pass) continue;
+    if (a.inputs !== b.inputs) { print(`interval ${a.label} -> ${b.label}: not run (harness input in between)`); continue; }
+    intervals++;
+    const r = runComparison(engine, capture, { seedLabel: a.label, untilLabel: b.label });
+    diverged ||= r.diverged;
+    const parts = Object.values(r.totals).filter((x) => x.diffAddresses.size > 0).map((x) => `${x.id}: ${x.diffAddresses.size} byte(s), first ${lib.formatDiff(x.first)}`);
+    if (r.hardwareProblems.length) parts.push(`hardware reads: ${r.hardwareProblems[0]}`);
+    for (const c of r.premises.countdown) if (c.orig !== c.mine) parts.push(`frame countdown at pass ${c.pass}: original ${c.orig}, remake ${c.mine}`);
+    print(`interval ${a.label} (pass ${a.pass}) -> ${b.label} (pass ${lib.checkpointPass(b).pass}): draws ${r.replay.matched}/${r.expectedDraws}${r.replay.divergence ? ` (diverged: ${r.replay.divergence.message})` : ""}; ${parts.length ? "" : r.diverged ? "region bytes equal" : "equal"}`);
+    for (const p of parts) print(`  ${p}`);
+  }
+  if (intervals === 0) throw new CompareError("unsupported", "no interval could be run");
+  print(diverged ? "RESULT: DIVERGENCE in at least one interval" : `RESULT: every compared byte matches in all ${intervals} intervals`);
+  return diverged ? 1 : 0;
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    process.exitCode = await main(process.argv.slice(2));
+  } catch (error) {
+    console.error(error instanceof CompareError ? `cannot compare [${error.code}]: ${error.message}` : `cannot compare [exception]: ${error.stack}`);
+    process.exitCode = 2;
+  }
+}

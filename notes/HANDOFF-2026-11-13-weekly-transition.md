@@ -71,16 +71,16 @@ The two reconcile sites suggest that the original keeps the table swapped exactl
 The brief asked for one narrow fix when a defensible mismatch exists. This mismatch is real and instruction-level, but a faithful fix is not narrow:
 
 1. It needs a derived view of the tile table, consumed by `MapScene`, `ObjectLayer`, `Controls` and `build-menu.ts` (`map.ts` 202/221/250/272/774/778, `objects.ts` 184/408/426, `build-menu.ts` 174/215/234/240). Each consumer would need the eclipse-dependent view. That is a renderer change across several files.
-2. The reset semantics are unverified. `$866E` zeroes `$144BB` without any traced swap. If the original's game-start path does not reload the tile table, the table may stay swapped after the flag is cleared, and a derived rule ("swapped iff bit 6") would then disagree. The two reconcile sites support the derived rule, but they do not settle a new-game reset.
+2. The reset semantics were open when this was written; they are settled by static trace (section 5, STATIC 2026-11-28): a new game does not reload the tile table, and it does not need to, because the menu entry has already restored it.
 3. The visible effect has not been observed in any run. Both the effect and the reset need an emulator check before a visual change is claimed.
 
 Recommended design, pending approval: a pure helper `eclipseTileView(tiles, active)` that returns a view with the four data-address exchanges applied and rows unchanged; wire it through the existing tile consumers; regression = a unit test on the helper (entries 4, 50, 51, 54 swapped; rows kept; applying it twice is the identity) plus a check that tile ids 51 and 52 draw the swapped planes during bit 6. No save-format change is needed if the view is derived from `sysFlags`. This matches the two reconcile call sites, but it is a design choice, not a traced rule for new games.
 
 ## 5. Unverified items
 
-- Whether the original's new-game path (`$866E`, `$80A6`) reloads the descriptor table or otherwise clears the `$11024` parity. Not traced.
+- **Settled (STATIC 2026-11-28, no emulator run): the new-game path does not reload the entries, and the parity stays right.** The sheet entries 0-94 are loaded and relocated only by `$7C4A`, called once at boot (`$1578E`, before the menu call `$157AE`); the scenario graphics rewrite only entries 95 and up (`$7CBC`, table + `$2F8`). Order inside the menu: the entry swaps back if bit 6 of `$156AA` is set (`$7ECA`-`$7ED4`); every call of `$866E` (`$80F8`, `$88D8`, `$88FA`) reaches `$87CA`, which writes `$156AA = 1` and so clears bit 6 without a swap; the exit swaps and sets bit 6 if `$144BB` is nonzero (`$8038`-`$8046`). In play, `$10FF0`-`$1100A`, `$1101A` and `$1107A`-`$11086` change bit 6 together with a swap. So outside the menu the table is swapped exactly while bit 6 is set, and "swapped iff bit 6" holds across new games and loads.
 - Whether the swapped pictures are visible on the map or in the build menu during play. Static reading only.
-- Whether `$8040` (boot exit) and `$7ED4` (disk-menu entry) swap only once per session, which depends on the reset question above.
+- `$7ED4` (disk-menu entry) and `$8040` (disk-menu exit) run once per pass through the menu, not once per session (same trace; the loop-back `$8034` goes to `$7EF6`, past the entry swap).
 - Event 14 (`$11058`) and its `roll` order are outside this slice. Its swap is listed in section 3.
 - `$7000`, `$4798`, `$12510` and `$127A0` are called in order from the dispatch, but their bodies were not re-audited here.
 

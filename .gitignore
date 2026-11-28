@@ -17,6 +17,10 @@ original/
 *.exe
 *.dll
 
+# Original-vs-remake capture output (tools/copperline/): emulator RAM snapshots, save states, staged ROM and game
+# copies. These hold game and Kickstart bytes and must never be committed.
+captures/
+
 # OS and editor noise
 .DS_Store
 Thumbs.db

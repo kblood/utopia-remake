@@ -24,7 +24,7 @@ Main loop `$157BC` (see `game-proper.md` section 3), only the drawing-relevant c
 | `$6540` | **Draws the 64 tiles in back-to-front order and interleaves the objects.** |
 | `$3310` | Draws the 8 user marker pins on top of everything (section 8.5). |
 | `$4D48`, `$4D1C`, `$4D96` | Text in the top bar: money (x 110, y 2), date (x 8, y 2), a second counter (x 224, y 2). Not map related. |
-| `$5D30` | Draws small overlay images from a 4-entry table at `$15628` (not analysed). |
+| `$5D30` | Draws the four warning lights from the table at `$15628` (STATIC: [sim-port.md](sim-port.md) "Warning lights"; icon order and blink in its list of settled points). |
 | `$4E08` (called after the VBL flag clear at `$15838`) | Swaps the two screen blocks (`$160F2`, `$1610E`), loads COP1LC. Drawing goes to the block whose plane pointers are at `$16116` (5 longs). |
 
 The mouse pointer is software drawn into the displayed buffer (`$2F5E`/`$2FBA`, background saved at `$42F88`), clamped to x 0..$138, y 0..$C0 in **bitmap pixel coordinates** (hot spot = top-left of the pointer image). All hit tests below use these coordinates.
@@ -38,7 +38,7 @@ The mouse pointer is software drawn into the displayed buffer (`$2F5E`/`$2FBA`, 
 | `$144E8`, `$144EA` words | stored alternate position; new game default is the same as the current one |
 
 - Limits: `$15A28` clamps x to 0..$5C and y to 0..$43 (so the window never leaves the 100 x 75 area; 92 + 7 = 99, 67 + 7 = 74).
-- New game (init at `$866E`): both pairs are set to x = $2F (47), y = $21 (33). Whether loading a save or other paths override this was not traced (HYPOTHESIS that saves store the pair in the block `$14234...`).
+- New game (init at `$866E`): both pairs are set to x = $2F (47), y = $21 (33). STATIC (Disk.1, 2026-11-28; no emulator): saves do store the pair. Save and load move area B, `$13034-$14633`, which contains `$144E4/6` (`$8874-$887A` on load); the load path then calls `$866E` with d0 = 1 (`$88D4/$88D8`), which branches straight to the runtime reset `$875C` and does not rewrite scroll. Scenario starts call it with d0 = 2 (`$80F8`, `$88FA`), which runs the new-game init including `$869A-$86B4`; the scenario block loaded afterwards (`$8AF4`, 9 sectors to `$13034-$14233`) ends below `$144E4`.
 - **Scrolling is only by the mouse; there are no cursor-key or screen-edge scroll rules.** `$15A28` (d2 = direction, d3 = step) is called from `$15966` (left button, step 1) and `$15F5E` (right button, step 6). Four diamond-shaped arrow buttons, hit rectangles `{x0,x1,y0,y1}` inclusive at `$5DAA`:
 
 | d2 | Rectangle | Effect on scroll | Screen direction of the move |
@@ -103,7 +103,7 @@ drawMarkers();                            // section 8.5
 
 - Bit 10 ($0400): "animated cell". The only flag the drawing code looks at (section 7).
 - Bits 11, 14, 15 are preserved by the tile writers (`andi #$E800`).
-- Data observation (scenario 0, 3): bit 12 ($1000) is set on all rock/crater ids and on building ids, together with the border pad value $73FF: **HYPOTHESIS: blocked/occupied terrain.** The path finder at `$3A00` tests bit 12 and uses bit 14 (`bset #6` of the high byte) as a visited marker (VERIFIED code, interpretation HYPOTHESIS). Bit 11 and bit 15 occur on ground tiles (meaning unknown, possibly resource/ownership markers); bit 13 not seen in the data.
+- Data observation (scenario 0, 3): bit 12 ($1000) is set on all rock/crater ids and on building ids, together with the border pad value $73FF. **Bit 12 is the ground block flag (STATIC, Disk.1, 2026-11-28; no emulator):** the tile writers take a cell's high flag bits from the per-tile byte table `$16408` (`$6A92-$6A9E` and `$6FC4-$6FD6`, after `andi.w #$E800`); the table sets bit 12 for tile ids `$01-$38`, `$3C-$46` and `$4C-$97` and not for `$00`, `$39-$3B`, `$47-$4B`, `$61`. Own unit movement skips a cell with it (`$3A16`), and the ground branch of the wave spawn refuses it (`$118D6`; the same branch refuses bit 14, `$118D0`). Bit 14 is ground occupancy: `$3A1C` tests and sets it in one `bset` (a reservation, units.md section 5, not a path-finder visited mark). Bit 13 is air occupancy (`$118F4`, `$11C00/$11C0E`; enemies.md section 1). Bits 11 and 15 are the resource flags (game-state.md 3.8).
 
 ## 6. Animation of map cells, `$6936` (VERIFIED code; timing OBSERVED on Copperline only, see below)
 
@@ -250,18 +250,18 @@ Runtime image addresses map to Disk.1 file offsets at `+$28800` (image start `$1
 
 **Overlay areas (remake-side, bug fix 2026-11-07):** the remake redraws command-button flips (an XOR, `$57D6`), the mode frame (demolish mode only since 2026-11-11; build mode draws none, building.md "E residual breakdown"), the side preview (272, bottom row 52), the message line and the log from state every pass, but `$16012` never restores x 272..319 or rows 160..199, so with persistent bitmaps stale pixels stayed and an XOR flip blinked every second pass (and expired messages never vanished). The original keeps these correct by events instead (flip on press / back on release in both bitmaps `$5756`/`$57FA`; message and log erase from pristine strips in both bitmaps `$558A`/`$5C9A`, game-text.md 4-5). `MapScene.restoreOverlayAreas()` therefore resets rows 160..199 (full width) and x 272..319 rows 22..159 from the pristine picture before the overlays are drawn: same visible result, not the same mechanism. Unchanged and still history-dependent: row 88, the top bar right of x 255, x 256..271 outside rows 47..96. This is derived from static code and a source reading, no frame comparison and no test run.
 
-Unresolved (HYPOTHESIS/unknown): the role of `$156A8` bit 5, which gates the `$5A16` copies and the button redraw in `$B628`/`$B680`; whether the first browser-presented map frame after a fresh scenario transition matches the original pixel-for-pixel (the remake now runs its immediate first pass before presenting that frame, but no emulator frame comparison exists); and the exact frame on which the original shows the pre-menu frame after exit. Direct `MapScene` construction still draws an inert preview until its caller performs the first update.
+`$156A8` bit 5, which gates the `$5A16` copies and the button redraw in `$B628`/`$B680` (and in `$B99C`), marks an open report screen (STATIC, 2026-11-28: the report loop at `$15D90-$15E52` sets it at `$15DD6` after `$E28C` and clears it at `$15DC0` and `$15E7C`; no other writer in decoded code). Unresolved (HYPOTHESIS/unknown): whether the first browser-presented map frame after a fresh scenario transition matches the original pixel-for-pixel (the remake now runs its immediate first pass before presenting that frame, but no emulator frame comparison exists); and the exact frame on which the original shows the pre-menu frame after exit. Direct `MapScene` construction still draws an inert preview until its caller performs the first update.
 **Status / limits:** this is a static code port; one original frame (section 11) was compared for the map layer, and the restored background's other regions (top bar, panel) were not established by that frame. Which of the shifted pixel patterns the original screen shows is derived from code, not observed. Sprite and tile artwork parity is a separate, unverified matter (section 7.2/7.3).
 
 ## 10. Unknown / not verified
 
-- Meaning of flag bits 11, 13, 15 and exact meaning of bit 12 (blocked/occupied is a hypothesis).
+- Cell word flag bits 11-15 are explained in section 5 (static); no open item remains for them here beyond runtime observation.
 - Animation rate of cells and objects on other machines (the pass time of the main loop is CPU-bound; only the Copperline measurements in section 6 exist, and the pointer-dependent 4-vs-5 VBL variation is not modelled).
-- Purpose (rather than mechanics) of the draw-list flag bit 1 gating (`$156A9` bit 3), of `$144C8`, of the type-$18 frame logic, and of overlay table `$15628` (`$5D30`). The gate's mechanics, four sources, blocked suffix, reset point and source timing are statically traced (7.4); exact frame-level visibility has not been compared against an original screenshot.
+- Purpose (rather than mechanics) of the draw-list flag bit 1 gating (`$156A9` bit 3), of `$144C8`, and of the type-$18 frame logic (the overlay table `$15628` / `$5D30` is the warning lights, traced in [sim-port.md](sim-port.md)). The gate's mechanics, four sources, blocked suffix, reset point and source timing are statically traced (7.4); exact frame-level visibility has not been compared against an original screenshot.
 - Alien apparition drawing: artwork and palette parity remain unverified (section 7.2, "Alien apparition drawing in the remake"). The meteor (`$1449C`, type 21) is drawn by a read-only adapter (section 7.2, "Meteor drawing in the remake"); its unresolved points are the paused-meteor control-flow anomaly and no emulator visual parity (the same-cell sort order itself is traced, 7.2b).
 - Which game entities the arrays at `$3A746`, `$3A12C`, `$39E20`, `$39D42` hold (types and behaviour), the exact sub-cell offset ranges (dx, dy) of moving objects, and the hide rules at the window edge (`$36D4`-`$3732`) beyond the sketch above.
 - Types 22-27 (scenario sprites): loading and relocation are traced (7.3); entries 24 and 27 of scenario 0 are all zero. What the enemy sprites are used for is in `units.md` section 8 (not traced).
-- Whether a loaded save restores scroll, and the default scroll for scenario starts beyond the new-game init (47, 33).
+- Scroll across load and scenario start is traced (section 2, static); not observed on the running original.
 - Emulator visual parity of the restored background (section 9: code port only), and the purpose/consumers of the `$14E40`..`$1561F` forward stores of `$15F9A`.
 - Variant B of the slave (different patch addresses) was not compared; the map code itself is not patched by the slave.
 

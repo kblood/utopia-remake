@@ -72,6 +72,18 @@ function serveLocal(res, method, localDir, name) {
   });
 }
 
+// DNS-rebinding guard: a web page on another origin can make a hostname resolve to 127.0.0.1 and then read /local/*.
+// Browsers still send the attacker's hostname in Host, so only loopback names are served.
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
+export function isLoopbackHost(hostHeader) {
+  if (typeof hostHeader !== "string" || hostHeader === "") return false;
+  const host = hostHeader.startsWith("[")
+    ? hostHeader.slice(0, hostHeader.indexOf("]") + 1)
+    : hostHeader.replace(/:\d*$/, "");
+  return LOOPBACK_HOSTS.has(host.toLowerCase());
+}
+
 export function createServer(rootDir, options = {}) {
   const root = path.resolve(rootDir);
   const distDir = path.join(root, "dist");
@@ -80,6 +92,10 @@ export function createServer(rootDir, options = {}) {
   return http.createServer((req, res) => {
     const method = req.method ?? "GET";
     try {
+      if (!isLoopbackHost(req.headers.host)) {
+        sendText(res, method, 421, "misdirected request\n");
+        return;
+      }
       if (method !== "GET" && method !== "HEAD") {
         sendText(res, method, 405, "method not allowed\n", { Allow: "GET, HEAD" });
         return;

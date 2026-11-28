@@ -64,7 +64,7 @@ Optional capture comparators were skipped (no external Copperline captures set),
 ## 6. Still open (needs original evidence)
 
 1. **Object pixels in row 159 at expiry in the original.** The remake's geometry says no unit reaches row 159, but the original's `$16012` restores region 3 through row 159, which hints that something can be drawn there. A Copperline frame at a line expiry, with the view's bottom row occupied (a unit or an effect at view row 6..7 in motion), would settle whether `$558A` erases object pixels there. This is the evidence that would change the remake's row-159 behaviour.
-2. **The strip's source.** `$4FFA` is assumed to sample bitmap A as the setup picture. A trace of `$4FFA`'s bitmap pointer and its call order against `$2B1A`/`$7D24` would confirm it (STATIC; not done this slice).
+2. **The strip's source (traced 2026-11-28, STATIC, Disk.1).** `$157A8` calls `$4E28`, which runs `$7D24` (picture) and `$2B1A` (copy) and falls through into `$4FFA`; `$4FFA` copies rows 159..165 of the `$160FA` planes to `$28FD2`. Details and the pointer caveat: `formats/game-text.md`, "Strip source".
 3. **Modal frames.** `presentLineErase` is still skipped while a modal is visible; the original's `$558A` during a modal (the VBL still runs) is not modelled on screen (as in the line-expiry handoff, section 5.5).
 4. **The geometry bound** (row 157 maximum for units in the window) is derived from `STEP_PIXELS`, `anchorY` and the `$3694` window rule. It was checked by probes with sub-cell offsets, not by an original frame.
 

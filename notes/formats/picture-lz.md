@@ -47,4 +47,4 @@ For the copies, the source starts `count + offset` bytes before the current end 
 
 ## Check
 
-The decoder in `src/data/unpack.ts` reproduces the screen bitmap from the reference run bit for bit except in rows 180-186 of the bitmap, where the game draws text over the picture afterwards. The 64-byte tail decodes to a plausible 32-colour palette.
+The decoder in `src/data/unpack.ts` reproduces the screen bitmap from the reference run bit for bit except in rows 180-186 of the bitmap, where the game draws text over the picture afterwards. The 64-byte tail is the 32-colour palette (STATIC 2026-11-28, boot stage): the title picture is unpacked to `$68158` (`$785E4`-`$785F2`), `$78600` stores `$71D98` = `$68158 + $9C40` (offset 40,000) in `$7918A`, and the fade `$78D54` steps the 32 words at that pointer (`$78D7A`) into the colour registers from `$DFF180` (`$78D80`).

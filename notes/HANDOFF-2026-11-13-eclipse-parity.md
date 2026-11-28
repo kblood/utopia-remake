@@ -68,6 +68,8 @@ One test fix during this work: the menu ignores the press that opened it, so the
 - The v10 assumption (parity 0) is static. It is exact only if the menu parity was 0 in every pre-version-11 save, which the traced rules give when the map parity equals bit 6. That equality and the carry through the tail and Disk.4 paths are not verified.
 - Not checked: `$B0BE` (also `jmp $157AE`) and the in-game exit path beyond `$8040`.
 
+**Added by static trace (STATIC 2026-11-28, no emulator run).** In the original the map parity does equal bit 6 outside the menu, including across new games, loads and the Disk.4 load path: the menu entry restores the table (`$7ECA`-`$7ED4`), every reset in the menu (`$866E` at `$80F8`, `$88D8`, `$88FA`) clears bit 6 at `$87CA`, and the exit swaps and sets bit 6 only if `$144BB` is nonzero (`$8038`-`$8046`); the sheet entries are loaded only once at boot (`$1578E`). Details: `HANDOFF-2026-11-13-weekly-transition.md` section 5. So in the original the parity at the menu exit comes only from the loaded or reset `$144BB`; nothing of the previous session survives the entry. The remake's `activateDisk4` carry (second bullet above) is taken after its own `enterDiskMenu`, so it gives the same result on a pick from the disk menu, as long as the previous session kept parity equal to bit 6; an activation that does not pass through the menu entry (a harness route) is not an original path. The `$B0BE` game-over route reaches the menu through the same entry.
+
 ## 7. Next
 
 - Compare with the running original: an eclipse start, a menu entry and exit during it, and a new game during it. Record the table state from memory, not from the screen, if possible.

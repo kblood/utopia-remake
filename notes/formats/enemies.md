@@ -64,8 +64,21 @@ crusher; everything below is therefore [V]-by-trace with the single-source cavea
   and only then `$122B4` clears the old cell's bit 14 / flag bit 0, sets the next cell's flag byte, stores the new `+$16`, and writes `+$10..+$12` (the reverse
   direction and its two neighbours), +5 and the velocity. The port exposes that point as `StepEnv.claimed` and the arrival/candidate quirks as `StepEnv.arrive`,
   `repeatLastCandidate`, `byteOffsets` of the shared `walkerStep` (`src/game/units.ts`).
-- **[H] Sliding off the map.** A crusher that keeps its velocity after arrival can end a step in a cell outside the map. The original would read pad words there
-  (untraced); the port treats it as leaving the map (border path: the unit is destroyed without explosion, the reservation released). Tagged untraced in the test.
+- **Sliding off the map** [V static, 2026-11-28, traced for the top edge; no emulator comparison]. A crusher that keeps its velocity after arrival can reach the
+  centre of a cell outside the map. The decision there does not test its own cell: the word it stands on is a border word, whose low 10 bits are not `$61`
+  (`$12036`-`$12040`), and it scans candidates as usual (`$12064`-`$12248`; map offsets `$4C3A`, rows of `$CC` bytes). With a target on the map, the direction
+  from row -1 is SE, S or SW (`$11FE2`-`$12012`), and the reverse of the arrival direction and its two neighbours are skipped.
+  - Orthogonal outward arrival: the first candidate that is not skipped runs along row -1, which is border, so the crusher is destroyed through `$11C5C`
+    (`$12082`/`$120D2`/`$12122` -> `$12312`). The port's result is the same.
+  - Diagonal outward arrival: the first candidate that is not skipped can be a cell back on the map (for a north-east arrival with an SE or S target: SE), and
+    the crusher then returns. The claim clears bit 14 of the border word it stood on (`$122B4`), so `$73FF` becomes `$33FF` and no longer matches the border
+    compare. With an SW target the first candidate is two rows out, outside the map buffer; its content is not established.
+  - The port destroys the unit in every case (border path, reservation released): it differs for the diagonal case only.
+  - Reachability: the slide goes one cell past the arrival cell, so it needs a target on an edge cell. Targets are object-record cells (section 3d);
+    placement accepts only x 4..`$60` and y 4..`$47` (`$6D58`, a 2 x 2 footprint reaches one further), and the building cells of the ten scenario maps
+    lie well inside the map (Disk.2 scan, 2026-11-28). So a game started from a scenario does not reach it; a saved record that holds an edge target
+    could. The other way into `$1231A` (every tried candidate blocked) does not leave the map either: an off-map candidate that is tried destroys the
+    unit first, and only two adjacent directions are not tried. Tagged untraced in the test.
 
 Restore policy (`EnemySystem.fromRoster`, `Enemy.fromDisk4`): a saved type-24 record is adopted with `toggle` = bit 7 of `+$13`, `counter` = its low 7 bits and
 `anim` = `+$14`; no field is defaulted or invented. Adoption is refused (typed `unsupported-state`, reason `crusher-counter` / `crusher-anim`, all-or-error, before

@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const { ModPlayer, parseMod, PAL_CLOCK } = await import("../dist/audio/modplayer.js");
+const { ModPlayer, parseMod, PAL_CLOCK, TICK_RATE, LEAD_IN_TICKS } = await import("../dist/audio/modplayer.js");
 const { TRACKS, unpackTrack, loadSong } = await import("../dist/audio/tracks.js");
 
 let failed = 0;
@@ -21,7 +21,7 @@ function check(name, ok, detail = "") {
 /** Build a minimal M.K. module. cells: [{pattern,row,channel,period,sample,cmd,param}] */
 function buildMod({ songLength = 1, order = [0], cells = [], sample = null } = {}) {
   const patterns = Math.max(...order) + 1;
-  const smp = sample ?? { data: Int8Array.from([0, 0, ...Array(14).fill(100), ...Array(16).fill(-100)]), loop: true };
+  const smp = sample ?? { data: Int8Array.from([1, 2, 3, 4, ...Array(12).fill(100), ...Array(16).fill(-100)]), loop: true };
   const size = 1084 + patterns * 1024 + smp.data.length;
   const m = new Uint8Array(size);
   m.set(Buffer.from("synthetic test"), 0);
@@ -76,10 +76,22 @@ function crossings(buf, from, to) {
 {
   const song = parseMod(buildMod({ cells: [{ pattern: 0, row: 0, channel: 0, period: 428, sample: 1 }] }));
   check("synthetic: parses", song.patternCount === 1 && song.tag === "M.K." && song.samples[0].length === 32);
-  check("synthetic: first sample word zeroed", song.samples[0].data[0] === 0 && song.samples[0].data[2] === 100);
+  // original sample table builder: `clr.l (a2)` clears 4 bytes at every sample start (audio-verification.md, divergence 2)
+  check(
+    "synthetic: the first 4 bytes of a sample are cleared, the 5th is kept",
+    [0, 1, 2, 3].every((k) => song.samples[0].data[k] === 0) && song.samples[0].data[4] === 100,
+  );
+  check("synthetic: tick rate is the PAL frame rate", Math.abs(TICK_RATE - 49.92) < 0.002 && LEAD_IN_TICKS === 5, `${TICK_RATE.toFixed(4)} Hz, lead-in ${LEAD_IN_TICKS} ticks`);
 
   const player = new ModPlayer(song, { sampleRate: 44100, interpolation: "nearest", separation: 1 });
   const [l, r] = renderAll(player, 44100);
+  // lead-in: the original reads row 0 on its tick 5, so the first LEAD_IN_TICKS ticks are silent (divergence 4)
+  const leadFrames = (LEAD_IN_TICKS * 44100) / TICK_RATE;
+  let early = 0;
+  for (let i = 0; i < leadFrames - 2; i++) early = Math.max(early, Math.abs(l[i]), Math.abs(r[i]));
+  let late = 0;
+  for (let i = Math.ceil(leadFrames) + 40; i < leadFrames + 400; i++) late = Math.max(late, Math.abs(l[i]));
+  check("synthetic: the first note starts on tick 5 (5 silent ticks first)", early === 0 && late > 0.1, `${early} / ${late.toFixed(3)}`);
   const expectHz = PAL_CLOCK / 428 / 32;
   const hz = crossings(l, 4410, 44100 - 100) / 2 / ((44100 - 100 - 4410) / 44100);
   check("synthetic: pitch of period 428 / 32-byte loop", Math.abs(hz - expectHz) < 3, `${hz.toFixed(1)} Hz vs ${expectHz.toFixed(1)}`);
@@ -90,9 +102,9 @@ function crossings(buf, from, to) {
   for (const v of l) leftPeak = Math.max(leftPeak, Math.abs(v));
   check("synthetic: full-volume amplitude", Math.abs(leftPeak - 0.5 * (100 / 128)) < 0.01, leftPeak.toFixed(3));
 
-  // 64 rows * speed 6 * 20 ms
+  // 64 rows * speed 6 ticks at the PAL frame rate; the 5 lead-in ticks are not part of the song
   const dur = ModPlayer.duration(song);
-  check("synthetic: duration of one 64-row pattern at speed 6", Math.abs(dur - 7.68) < 0.001, `${dur.toFixed(3)} s`);
+  check("synthetic: duration of one 64-row pattern at speed 6", Math.abs(dur - (64 * 6) / TICK_RATE) < 0.001, `${dur.toFixed(3)} s`);
 }
 
 {
@@ -103,10 +115,10 @@ function crossings(buf, from, to) {
   ];
   const song = parseMod(buildMod({ cells }));
   const dur = ModPlayer.duration(song);
-  check("synthetic: effect F sets speed and D breaks the pattern", Math.abs(dur - 32 * 3 * 0.02) < 0.001, `${dur.toFixed(3)} s`);
+  check("synthetic: effect F sets speed and D breaks the pattern", Math.abs(dur - (32 * 3) / TICK_RATE) < 0.001, `${dur.toFixed(3)} s`);
   const fast = parseMod(buildMod({ cells: [{ pattern: 0, row: 0, channel: 0, cmd: 0x0f, param: 0x7d }] }));
   const dur2 = ModPlayer.duration(fast);
-  check("synthetic: F >= 32 is masked, not BPM (original player)", Math.abs(dur2 - 64 * (0x7d & 0x1f) * 0.02) < 0.001, `${dur2.toFixed(3)} s`);
+  check("synthetic: F >= 32 is masked, not BPM (original player)", Math.abs(dur2 - (64 * (0x7d & 0x1f)) / TICK_RATE) < 0.001, `${dur2.toFixed(3)} s`);
 }
 
 {
@@ -118,11 +130,14 @@ function crossings(buf, from, to) {
   const song = parseMod(buildMod({ cells }));
   const p = new ModPlayer(song, { sampleRate: 44100 });
   const [l] = renderAll(p, 44100 * 2);
-  const rowFrames = 6 * 882; // speed 6 ticks of 20 ms
+  // row 0 is read on tick LEAD_IN_TICKS, row 8 (C00) 48 ticks later, each tick 44100 / TICK_RATE frames
+  const tickFrames = 44100 / TICK_RATE;
+  const noteAt = LEAD_IN_TICKS * tickFrames;
+  const cutAt = (LEAD_IN_TICKS + 8 * 6) * tickFrames;
   let before = 0;
   let after = 0;
-  for (let i = 0; i < 7 * rowFrames; i++) before = Math.max(before, Math.abs(l[i]));
-  for (let i = 9 * rowFrames; i < l.length; i++) after = Math.max(after, Math.abs(l[i]));
+  for (let i = Math.ceil(noteAt) + 40; i < cutAt - 2; i++) before = Math.max(before, Math.abs(l[i]));
+  for (let i = Math.ceil(cutAt) + 2; i < l.length; i++) after = Math.max(after, Math.abs(l[i]));
   check("synthetic: effect C00 silences the channel", before > 0.1 && after === 0, `${before.toFixed(3)} / ${after}`);
 }
 
@@ -132,12 +147,54 @@ function crossings(buf, from, to) {
   const song = parseMod(buildMod({ sample: { data, loop: false }, cells: [{ pattern: 0, row: 0, channel: 2, period: 214, sample: 1 }] }));
   const p = new ModPlayer(song, { sampleRate: 44100 });
   const [l, r] = renderAll(p, 44100 / 2);
-  const tailFrom = Math.ceil((64 / (PAL_CLOCK / 214)) * 44100) + 4;
+  const noteAt = Math.ceil((LEAD_IN_TICKS * 44100) / TICK_RATE); // the note starts after the lead-in
+  const tailFrom = noteAt + Math.ceil((64 / (PAL_CLOCK / 214)) * 44100) + 4;
   let tail = 0;
   for (let i = tailFrom; i < l.length; i++) tail = Math.max(tail, Math.abs(l[i]), Math.abs(r[i]));
   let head = 0;
-  for (let i = 0; i < 100; i++) head = Math.max(head, Math.abs(l[i]), Math.abs(r[i]));
+  for (let i = noteAt + 40; i < noteAt + 140; i++) head = Math.max(head, Math.abs(l[i]), Math.abs(r[i]));
   check("synthetic: one-shot sample plays once then stops", head > 0.05 && tail === 0, `${head.toFixed(3)} / ${tail}`);
+}
+
+{
+  // Note delay (EDx) with a new instrument: the reload pointer/length switch at once (divergence 5). Two looped samples:
+  // sample 1 all +100, sample 2 all -100 (after the cleared first 4 bytes). Row 0 plays sample 1; row 1 is ED3 with sample 2
+  // and a note: the delayed note starts on tick 3, but the playing buffer ends at its loop end and Paula reloads from sample 2.
+  const loopData = (v) => Int8Array.from([0, 0, 0, 0, ...Array(28).fill(v)]);
+  const m = buildMod({
+    cells: [
+      { pattern: 0, row: 0, channel: 0, period: 428, sample: 1 },
+      { pattern: 0, row: 1, channel: 0, period: 428, sample: 2, cmd: 0x0e, param: 0xd3 },
+    ],
+    sample: { data: loopData(100), loop: true },
+  });
+  // append sample 2: header at 50, data after sample 1's
+  const withTwo = new Uint8Array(m.length + 32);
+  withTwo.set(m);
+  withTwo[50 + 22] = 0;
+  withTwo[50 + 23] = 16;
+  withTwo[50 + 25] = 64;
+  withTwo[50 + 28] = 0;
+  withTwo[50 + 29] = 16;
+  loopData(-100).forEach((v, i) => (withTwo[m.length + i] = v & 255));
+  const song = parseMod(withTwo);
+  const player = new ModPlayer(song, { sampleRate: 44100, interpolation: "nearest", separation: 0, paulaFilter: "none" });
+  const [l] = renderAll(player, 44100);
+  const tick = 44100 / TICK_RATE;
+  const mean = (from, to) => {
+    let sum = 0;
+    for (let i = Math.ceil(from); i < to; i++) sum += l[i];
+    return sum / (to - Math.ceil(from));
+  };
+  const row1 = (LEAD_IN_TICKS + 6) * tick;
+  const beforeDelay = mean(row1 - 3 * tick, row1 - 10);
+  const duringDelay = mean(row1 + 1.5 * tick, row1 + 2.5 * tick); // ticks 1-2 of the row: the delayed note has not started
+  const afterStart = mean(row1 + 3.5 * tick, row1 + 5 * tick);
+  check(
+    "synthetic: ED3 with a new instrument: reload switches at once, the note itself starts on tick 3",
+    beforeDelay > 0.05 && duringDelay < -0.05 && afterStart < -0.05,
+    `${beforeDelay.toFixed(3)} / ${duringDelay.toFixed(3)} / ${afterStart.toFixed(3)}`,
+  );
 }
 
 // ---- real modules -----------------------------------------------------------------------------

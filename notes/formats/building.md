@@ -31,7 +31,7 @@ Footprint = type byte +1 (1 or 4 cells).
 Each site's week counter (+6) decrements; at 0 the record becomes the real building (type byte +1/+3,
 colonists returned from `$1432A` to `$13136`, T+$A active +1, T+$C total +1, command centre: first one
 is online (+3 = $FF), later ones become tile $50; warehouse +80000 capacity; mine and fuel get their
-richness count in +6; solar tiles $0F/$1F get a phase from the beam-position bit. The remake approximates this with a World-owned seeded PRNG, added to native save version 4 and retained in version 5; this does not reproduce beam timing. The cells are rewritten by `$6A8C`
+richness count in +6; tiles $0F/$1F (the gun turrets, earlier called "solar" here) get a turn direction in +6 (+1 or $FF) from the beam-position bit (STATIC 2026-11-28: [game-state.md](game-state.md), the +6 sentence). The remake approximates this with a World-owned seeded PRNG, added to native save version 4 and retained in version 5; this does not reproduce beam timing. The cells are rewritten by `$6A8C`
 (tile, +1, +2, +3 for a 2 x 2).
 
 ## Demolition `$7372`
@@ -122,7 +122,7 @@ coordinates are Amiga bitmap rows/columns (row 0 = first row of the 320 x 200 bi
      `$15940`, `$1596A` or `$15A74`. The `$B3D8` callees that are called directly (`$5730`, `$5756`, `$57FA`, `$B628`, `$6B3C`, `$2F5E`,
      `$52A8`, `$6BE0`, `$51E6`, `$538A`, `$5A16`, `$4E08`, `$15C5A`, a number formatter) were not followed to closure, and relative
      `bra`/`bsr` edges were not scanned. So the latch is clear at entry (VERIFIED from the release that opens the menu) and no
-     direct path from the menu sets it (STATIC, not a full call-closure: HYPOTHESIS for the rest).
+     direct path from the menu sets it (STATIC; the 2026-11-12 re-check below closes the rest with forward walks).
    Re-check 2026-11-12 (static, scratch forward walks; screens.md, "Window loops", the press latch): `$B3D8` is reached from neither the key dispatcher `$15B4A` nor the press path `$158CA`, so its entry is a release (`$15A74`, one caller, after the latch-clearing release poll). The latch is therefore clear while the menu runs, and `MousePoll` (`menuPoll`) takes no latch. The only setter `$1596A` lies in `$15940`, whose one entry is the branch at `$158D0` in `$158CA` (the press path). Forward walks from every window entry (this one, the release-entered windows, the F-key reports and the cell-click windows) reach neither `$158CA` nor `$15B4A`, so no window sets the latch during its own loop. Key cell (2026-11-14, STATIC): the menu does not read or clear `$161A0` either (screens.md "Key reads"), so a key still in the cell when it closes is dispatched by the same iteration's `$15B4A` (`$15A74` returns through `$158B0` -> `$158B4` -> `$15B4A`), unless a later byte overwrote it; `notes/formats/game-proper.md`, "One key cell".
    The remake implements this with `MousePoll` (`Controls.pollMenu`: drained per video update, at most a few events; `menuFlips`).
    Re-check 2026-11-10 (static, same session): the `$50B2` branches were re-read from Disk.1 (`$50B4`-`$5104`) and match
@@ -174,7 +174,7 @@ exit button, and clears the pending item on an unaffordable click; the remake's 
 `say($25)` message-log entry. The only behaviour change besides that: slots that `$B2AA` blanks are now blank until their research bit is set.
 Charging, placement, `Builder` and page wrap are untouched; the right-click cancel of the menu was removed (step 3). The build command opens the menu on its release (`$15A74` -> `$6BA2`), and exit / page act on the release too (see step 3); page persistence now follows `$156B0`. While the menu is open the right button follows the loop's poll (step 3): a right press alone does nothing, and a right press with the left held repeats the press at the pointer.
 
-**Remaining open (static findings are not pixel-parity evidence).** (a) Whether the frame pieces here are bit-identical to the pieces the other windows use (both are runtime copies; assumed equal). (b) Whether the detail lines should also appear for the carried-over selection at open (the static code draws them only after a click; the remake follows that). (c) The pressed-button look and release-time button activation are implemented from `$5756`/`$57FA` and covered by `test/build-menu.mjs` (single press) and `test/order-input.mjs` (repeated presses, the XOR residue); the panel comparison below does not include the command buttons, so their pressed look has no original pixel comparison. The synchronous strip erase sequence has no VBL wait inside its 14-iteration loop; the remake renders the destination page directly on the release, without an asserted visible wipe animation. Page persistence follows `$156B0`. Text colour 1 is statically supported for the normal map-to-menu path: `$4D96` resets `$156AB` to 1 immediately before the input poll that dispatches the menu open. On entry
+**Remaining open (static findings are not pixel-parity evidence).** (a) Settled (STATIC 2026-11-28): the frame pieces are the ones every window uses: the menu calls the common frame routine `$B680` (`$B37A`), which reads the buffers `$16CF2`-`$16EF9`, and the only absolute-address writer of those buffers found in Disk.1 is the setup copy at `$4EC4`-`$4F16`. (b) Whether the detail lines should also appear for the carried-over selection at open (the static code draws them only after a click; the remake follows that). (c) The pressed-button look and release-time button activation are implemented from `$5756`/`$57FA` and covered by `test/build-menu.mjs` (single press) and `test/order-input.mjs` (repeated presses, the XOR residue); the panel comparison below does not include the command buttons, so their pressed look has no original pixel comparison. The synchronous strip erase sequence has no VBL wait inside its 14-iteration loop; the remake renders the destination page directly on the release, without an asserted visible wipe animation. Page persistence follows `$156B0`. Text colour 1 is statically supported for the normal map-to-menu path: `$4D96` resets `$156AB` to 1 immediately before the input poll that dispatches the menu open. On entry
 `$B36C` writes 2 to `$14591`; later map clicks dispatch mode 2 through `$158F6` to `$6BF4`.
 The remake represents the modal interval with `Controls.menuOpen` and does not mirror `$14591` during that interval.
 (d) The side preview at (272, 52) is drawn by `Controls` in build mode from the committed tile (`$6B10`); it is outside the menu panel. Two original frames of one state are now compared (see "Side preview comparison" below); no other state is. The select and demolish mode icons at the same place (`$39`, `$3A`, map-rendering.md section 9) are drawn by `Controls` too; the select icon matches the Copperline map frame exactly (map-rendering.md section 11), the demolish icon has no capture. (e) The English unaffordable line is
@@ -228,8 +228,8 @@ menu exit (`snap-C2` JSON; grab `q3-after-exit.png`), mouse moves with no click,
 map site and the `snap-E` grab. D shows build mode ("CLICK ON MAP TO CHOOSE A SITE"), money 506030, and the tank yard at the
 side preview; E shows money 500030 (6000 spent; the T[22] cost word `$13374` is 1770 hex) with the same preview, so the placement
 did not change it. The first eight bytes of `$142B2` agree in both frames: `$00000045 $0001336E` (tile $45, type entry T[22] at
-`$1336E`). E's last four bytes read `$00330023` where D's are zero (not interpreted; likely the placed site, HYPOTHESIS).
-- Pointer / state (OBSERVED words, reading as a pointer is HYPOTHESIS): `$161A6` = 157, 80 in D and E. Only 9 of the 3,235
+`$1336E`). E's last four bytes read `$00330023` where D's are zero: these are the words `$142BA`/`$142BC`, the cell of the map click (`$6A72` stores scroll plus view offset there), so (51, 35), the site cell confirmed by the replay below. (Reading STATIC 2026-11-28.)
+- Pointer / state (OBSERVED words; `$161A6`/`$161A8` are the pointer x, y: the pointer update `$2CDA` writes them, screens.md section 9): `$161A6` = 157, 80 in D and E. Only 9 of the 3,235
   full-frame mismatches fall in the 8 x 8 box at (157, 80), so the pointer is not what the residual is; the capture tool reported
   no overlays.
 - Result (MEASURED, `test/build-side-preview-capture-compare.mjs`, `npm run compare:side`): frame origin (31, 16) (second best
@@ -262,7 +262,7 @@ tick or RNG step runs; the state is written and the frame drawn once.
 - Interpretation. The earlier attribution of the E residual to "scattered map pixels in rows 56..159" is superseded for the map layer: with the
   cursor staged there is no map-layer residual in E. The frame does **not** show the yard site: the cursor covers its cell (51, 35), so the
   frame neither confirms nor refutes a site there. The frame argues against (52, 36) as the drawn cell, under the remake's tile `$32` art. The
-  record's coordinates are therefore not settled. The `$142B2` tail `00330023` reads as (51, 35) (HYPOTHESIS, not interpreted), while
+  record's coordinates are therefore not settled. The `$142B2` tail `00330023` reads as (51, 35) (the clicked cell `$142BA`/`$142BC`, `$6A72`), while
   the record observed in the 2026-11-06 trace was (52, 36), which these JSON snapshots do not contain. No draw-order, art or timing mismatch
   was found, so no renderer change was made. To settle the record's cell, the next capture must place the pointer off the yard cell and read
   the record bytes in the same frame.
@@ -336,7 +336,7 @@ tick or RNG step runs; the state is written and the frame drawn once.
   button (272, 63) in build mode (`mode === "build"`), added in commit ffdfe82 with no trace behind it and no note. Both build-mode frames
   show the plain button there: E (menu closed, after placement) and D (`snap-D-before-placement.png`, build mode, no site). The frame would
   cost 60 pixels in that box (E: 60 mismatches; the other nine boxes 32 each). **Changed:** build mode now draws no marker; demolish mode
-  keeps its frame (no original capture of demolish exists, so that frame is still unverified). Effect on the E frame: build box 60 to
+  keeps its frame. Static 2026-11-28: the original draws no such frame: `$15ECA` clears the mode-icon area (`$6ACE`) and draws tile `$3A` there (`$6B10`) only, the pressed button's flip is undone by `$57FA` (`$15A94`) before the dispatch, and none of the readers of `$14591` draws in the button column. The remake's demolish frame (`controls.ts`, `Controls.draw`) therefore has no counterpart in the original; no capture of demolish mode exists, and the renderer was not changed. Effect on the E frame: build box 60 to
   32; right panel 348 to 320; full frame 413 to 385. On D the right panel goes 348 to 320 the same way. Test:
   `test/command-buttons.mjs`, "build mode: the build button (272, 63) is drawn with no marker frame" (the pre-fix build fails with 60
   pixels differing; the demolish frame check still expects 60).
@@ -369,7 +369,7 @@ tick or RNG step runs; the state is written and the frame drawn once.
     bitmap shown after the exit is the pre-menu frame. This assumes the menu's own draws (slot list and message lines through the
     `$160FA` list) go to the displayed disk bitmap and not to the pre-menu one; that is read from the disassembly, see the caveats.
   - Picture copy and unpack run only at boot (VERIFIED static, caller scan): `$4E28` (unpack) has one caller, `$157A8` on the boot tail;
-    `$2B1A` (copy) is called from `$4E3C` (inside `$4E28`) and from `$15702` (no caller found; the boot init path). The in-game load
+    `$2B1A` (copy) is called from `$4E3C` (inside `$4E28`) and from `$15702`, which is straight-line init code run once from the game entry `$156B6` (`$156F6`, `$156FC`, `$15702`; traced 2026-11-28). The in-game load
     `$85FE` (mode 2: `$855A`, slot list `$85CA` into `$160FA`, loop `$7EF6`), its apply `$88D4`-`$8910` (`$866E` with d0 = 1, the block
     copy `$8AF4`, the loaders `$7C80`, `$7C3A`, `$7D0E`) and the scenario `$8632`/`$88F0` and tutorial `$80C8` routes never reach
     `$4E28` or `$2B1A`. The loaders end in `$5A16` copies from the displayed bitmap into the back one and leave the displayed one alone.
@@ -383,7 +383,7 @@ tick or RNG step runs; the state is written and the frame drawn once.
     it). Before this, an in-game load always showed the picture ring. Test: `test/button-image-carry.mjs` (in-game load after an exit,
     no-exit control, disk-menu round trip, in-game scenario, boot route; the images are decoded from Disk.1 there).
   - Caveats: the front/back meaning of `$4E08` and the `$B628` claim that both bitmaps then hold the redrawn frame come from the
-    disassembly and the earlier `$B628` trace, not from a capture. `$15702`'s caller was not found (a fall-through was not excluded).
+    disassembly and the earlier `$B628` trace, not from a capture. (`$15702` is reached by fall-through from the game entry `$156B6`, see above.)
     The column is assumed untouched by the passes, as the `$16012` note above says. A Copperline capture of an in-game load after a
     build-menu exit, grabbed at the first returned map frame, would confirm the pixels; it was not run.
   The earlier note follows as the record of how the ring was measured.

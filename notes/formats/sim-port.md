@@ -92,7 +92,7 @@ redraw `$7342`, the warning lights and view bookmark, the message log timers, an
 - **Completion `$703A`**: record word := target tile, +2 := type +1 (footprint), +3 := type +3, workers go from `$1432A` back to `$13136`, type active (+A) ++,
   total (+C) ++ except a non-first Command Centre (tile `$4C` with active > 1: tile becomes `$50`, +3 stays, not counted; the first one gets +3 = `$FF`),
   warehouse `$44`: `$14432` += 80000, +6/+7 cleared; mine `$60`: +6 = number of the 9 cells with flag `$8000` (`$75D4`); fuel `$3E`: same with `$0800`;
-  solar tiles `$0F`/`$1F`: +2 = 0, +6 = 1 or `$FF` from the beam position bit (`$2E00`), +7 = 0. The remake approximates that bit with the World-owned seeded solar-phase stream; it was added to native save version 4 and is retained by version 5, separately from Sim RNG, but does not claim the original's beam timing. Finally `$6A8C` writes tile+n into the cells
+  gun turret tiles `$0F`/`$1F` (earlier called "solar"): +2 = 0, +6 = 1 or `$FF` from the beam position bit (`$2E00`; the turn direction, [game-state.md](game-state.md)), +7 = 0. The remake approximates that bit with the World-owned seeded stream still named "solar-phase" in the code and the save format; it was added to native save version 4 and is retained by version 5, separately from Sim RNG, but does not claim the original's beam timing. Finally `$6A8C` writes tile+n into the cells
   (footprint byte 1 = one cell, else 2 x 2: tile, +1 right, +2 below, +3 diagonal; flag byte from the first tile). **No completion message is posted.**
 - **Command Centre redraw `$7342`**: after the online/offline change by `$A1EA` (power failure) / `$9B8C` (recovery) the record's cells are rewritten with
   `$4C` (byte +3 = `$FF`) or `$50`. `Sim` option `centreChanged(slot)` is wired to `Construction.redrawCentre` in `map.ts`.
@@ -109,8 +109,15 @@ redraw `$7342`, the warning lights and view bookmark, the message log timers, an
 - **`$6936` animation**: tile ids 6..13 animate only while the power level `$144C8` is below 4.
 - Tests: `test/construction.mjs` (both footprints, order of two sites, count bound, Command Centre / warehouse / mine / fuel / solar completion, funds quirk,
   frame-driven weeks, Command Centre redraw through power failure and recovery, lights, bookmark, message protect counters).
-- Hypotheses: icon order is power / bookmark / food / air from the set and clear sites; the 25 Hz blink on the Amiga comes from the double-buffered toggle;
-  the funds quirk is genuine original behaviour (the `$6BF4` code subtracts before comparing); `$15EF0` = back to select mode.
+- Settled by static trace (STATIC 2026-11-28; no emulator comparison):
+  - Icon order power / bookmark / food / air: the flag bytes of the four table entries are `$15634`, `$15644`, `$15654`, `$15664`, with x words 0, 16, 32, 48;
+    their writers are `$A19C` set / `$A0D4` clear (power), `$1145A` set / `$9A30` clear (bookmark), `$9F0E` / `$9E9E` (food) and `$9D9C` / `$9CE0` (air).
+  - Blink mechanism: `$5D30` inverts the toggle byte +`$D` on every call and draws on every other call (`$5D44`-`$5D48`). Its only direct caller is the main
+    loop (`$157F8`), once per pass, so the blink rate is half the pass rate. HYPOTHESIS: 25 Hz on the Amiga, which needs one pass per PAL frame (not measured here).
+    The later Copperline observation of 4 or 5 VBL per pass (map-rendering.md, main-loop timing; A1200 / 68020 only) contradicts that figure for that setup.
+  - Funds quirk: `$6BF4` moves the workers (record +4) from `$13136` to `$1432A` (`$6C96`-`$6CA8`) before it subtracts the price from `$135BA`
+    (`$6CB4`-`$6CBC`); the failure path (`$6CBE`-`$6CCE`: `$15EF0`, message `$25`) does not move them back.
+  - `$15EF0` is back to select mode: it writes `$14591 = 1` (`$15F16`), clears the selection longs `$142B2`/`$142B6` (`$15F26`-`$15F2C`) and draws mode icon `$39` (`$15F32`-`$15F34`).
 
 ## Test results (npm test, scenario 0 and all ten starting states)
 

@@ -68,6 +68,8 @@ Not verified: anything against the original (no capture, no emulator). The produ
 
 ## 6. Future evidence needed
 
+**Correction (STATIC 2026-11-28, Disk.1; no emulator run).** The conclusion in section 1 is wrong, and item 1 below is answered. Tiles `$0F`/`$1F` are the gun turrets (`building.md` records `$1F` as the laser turret), not solar buildings. The original reads their record `+6` as the turn direction: the gun round `$11D34`-`$11E46` adds it to the facing when the arc holds no enemy (`$11E04`-`$11E42`) and clears it after a hit (`$11E82`), and a turret click tests and clears it (`$71D0`-`$7224`). The remake reads it too: `EnemySystem.fireGuns` (`src/game/enemies.ts`, `o[at + 6]`) and `clickGun` (`screens/buildings.ts`). So the stream's values do reach gameplay. What remains open is the carry of the stream across a restart (a design matter: the original takes the beam bit at each completion). The code and save names still say "solar".
+
 To decide whether the solar stream matters for the original (and so whether the restart carry is required):
 
 1. **Static:** a search of the Disk.1 image for code that reads an object record byte `+6` for a solar tile (tile word `$0F`/`$1F`), including the powering and display routines. Record the result in `notes/formats/game-state.md` next to the solar sentence (~line 426). If there is no reader, the remake's gameplay-neutral claim is confirmed for the original as well.

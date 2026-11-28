@@ -19,10 +19,10 @@ function skip(name, why) {
   console.log(`skip ${name} (${why})`);
 }
 
-function request(port, method, reqPath) {
+function request(port, method, reqPath, extraHeaders = {}) {
   return new Promise((resolve, reject) => {
     const req = http.request(
-      { host: "127.0.0.1", port, method, path: reqPath, agent: false, headers: { Connection: "close" } },
+      { host: "127.0.0.1", port, method, path: reqPath, agent: false, headers: { Connection: "close", ...extraHeaders } },
       (res) => {
         const chunks = [];
         res.on("data", (c) => chunks.push(c));
@@ -71,6 +71,36 @@ try {
 
   const malformed = await request(port, "GET", "/dist/%E0%A4%A");
   check("malformed escape is refused (400 or 404)", malformed.status === 400 || malformed.status === 404);
+
+  // DNS-rebinding guard: only loopback Host names are served (also for the /local/ route).
+  const { isLoopbackHost } = await import("../tools/serve.mjs");
+  for (const h of ["127.0.0.1:8080", "localhost:8080", "LOCALHOST", "[::1]:8080", "127.0.0.1"]) {
+    check(`isLoopbackHost accepts ${h}`, isLoopbackHost(h));
+  }
+  for (const h of ["evil.example:8080", "127.0.0.1.evil.example", "localhost.evil.example:80", "", undefined, "[::2]:80"]) {
+    check(`isLoopbackHost refuses ${JSON.stringify(h)}`, !isLoopbackHost(h));
+  }
+  const rebind = await request(port, "GET", "/", { Host: "evil.example:8080" });
+  check("rebinding Host on / is refused (421)", rebind.status === 421);
+  const rebindDist = await request(port, "GET", "/dist/main.js", { Host: "evil.example" });
+  check("rebinding Host on /dist is refused (421)", rebindDist.status === 421);
+  const okHost = await request(port, "GET", "/", { Host: `localhost:${port}` });
+  check("localhost Host is served", okHost.status === 200);
+
+  const localDir = fs.mkdtempSync(path.join(process.env.TEMP ?? ".", "utopia-serve-"));
+  fs.writeFileSync(path.join(localDir, "Disk.1"), "x");
+  const localServer = createServer(root, { localDir });
+  await new Promise((resolve) => localServer.listen(0, "127.0.0.1", resolve));
+  const lport = localServer.address().port;
+  try {
+    const okLocal = await request(lport, "GET", "/local/Disk.1");
+    check("/local/Disk.1 is served to a loopback Host", okLocal.status === 200);
+    const badLocal = await request(lport, "GET", "/local/Disk.1", { Host: "evil.example" });
+    check("/local/Disk.1 is refused to a rebinding Host", badLocal.status === 421 && badLocal.body.length < 40);
+  } finally {
+    await new Promise((resolve) => localServer.close(resolve));
+    fs.rmSync(localDir, { recursive: true, force: true });
+  }
 
   const after = await request(port, "GET", "/");
   check("server still answers after malformed escape", after.status === 200);
