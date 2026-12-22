@@ -32,6 +32,20 @@ export class GameStrings {
     return out;
   }
 
+  // A string whose call site patches it: the original takes the first byte, whatever its value, as the offset of the patched
+  // characters and draws from the byte after it. The value cannot be told from text by its range ($33 or $4C is a letter or an
+  // offset), so only a caller that knows the string is patched may use this. `chars` go in at that offset; where they run past
+  // the end of the string they replace its terminator, and the text goes on to the next zero byte, as in the original. The table
+  // itself is not changed (the original's write stays in memory).
+  patched(index: number, chars: ArrayLike<number>): number[] {
+    if (index < 0 || index >= STRING_COUNT) return [];
+    const at = (this.data[index * 2] << 8) | this.data[index * 2 + 1];
+    const text = this.data.slice(at + 1, at + 1 + 1024);
+    for (let i = 0; i < chars.length; i++) text[this.data[at] + i] = chars[i];
+    const end = text.indexOf(0);
+    return Array.from(end < 0 ? text : text.subarray(0, end));
+  }
+
   // A message with a number placeholder (text with four filler characters, prefixed by the offset
   // of the first one). Returns the text with `digits` (four characters, see $15C5A) put in place.
   // Strings without a placeholder prefix come back unchanged.

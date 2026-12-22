@@ -3,7 +3,7 @@
 // decoded on first use; disk2 is accepted for API symmetry but not needed.
 
 import { loadSong, TRACKS } from "./tracks.js";
-import { ModPlayer, ModSong } from "./modplayer.js";
+import { ModPlayer, ModSong, type EffectTail } from "./modplayer.js";
 import { setPaulaLedFilter, WebAudioSink } from "./webaudio.js";
 
 /**
@@ -31,8 +31,9 @@ export interface Music {
   readonly active: boolean;
   /**
    * The on/off switch of the original button `$1062`, position-preserving: `false` stops the player being rendered
-   * (the module position, tick phase and channel state are kept, the `ModPlayer` is not rebuilt); `true` continues
-   * from exactly there. Returns whether the state changed (false with no loaded track, or when already in that state).
+   * (the module position and tick phase are kept, the `ModPlayer` is not rebuilt) and cuts its voices like DMACON `$F`;
+   * `true` continues from there: looped samples start again in their loop, one-shots stay silent until their next note
+   * (`ModPlayer.dmaOff`). Returns whether the state changed (false with no loaded track, or when already in that state).
    * `play()` (the original track loader `$110A`) always leaves the music active.
    */
   setActive(active: boolean): boolean;
@@ -48,9 +49,21 @@ export interface Music {
   setVolume(volume: number): void;
   /**
    * Silence one of the four Paula channels of the module (0..3), like the original does while a sound effect
-   * owns that channel. Survives track changes. See notes/formats/sfx.md.
+   * owns that channel. Survives track changes. See notes/formats/sfx.md. `tail`: what is left of the effect when the voice
+   * comes back (see `ModPlayer.setChannelMuted`).
    */
-  setChannelMuted(channel: number, muted: boolean): void;
+  setChannelMuted(channel: number, muted: boolean, tail?: EffectTail | null): void;
+  /**
+   * Announce the end of an effect: the voice comes back at AudioContext time `time` without a main-thread delay. The caller
+   * still reports the hand-back itself with `setChannelMuted` afterwards. Cancelled by `dmaOff` and by any mute call.
+   */
+  scheduleHandBack(channel: number, time: number, tail: EffectTail): void;
+  /** See `ModPlayer.adoptEffect`. */
+  adoptEffect(channel: number, tail: EffectTail): void;
+  /** See `ModPlayer.loadEffectRegisters`. */
+  loadEffectRegisters(channel: number, data: Int8Array): void;
+  /** All four DMA channels were switched off (effects switch `$10BC`): see `ModPlayer.dmaOff`. */
+  dmaOff(): void;
   /** Call from a gesture handler to make sure the AudioContext is running. */
   resume(): void;
   /**
@@ -113,7 +126,8 @@ export function createMusic(disk1: Uint8Array, _disk2?: Uint8Array): Music {
     setActive(active) {
       if (current < 0 || paused === !active) return false;
       paused = !active;
-      // Pausing only detaches the player from the sink (silence); the player object keeps its position and is re-attached as is.
+      // Pausing detaches the player from the sink (silence); the player object keeps its position, its voices are cut (DMACON $F).
+      if (paused) music.dmaOff();
       sink.setPlayer(paused ? null : player);
       if (!paused) {
         sink.setVolume(volume);
@@ -175,11 +189,26 @@ export function createMusic(disk1: Uint8Array, _disk2?: Uint8Array): Music {
       volume = Math.max(0, Math.min(1, v));
       sink.setVolume(volume);
     },
-    setChannelMuted(channel, m) {
+    setChannelMuted(channel, m, tail) {
       if (channel < 0 || channel >= muted.length) return;
       muted[channel] = m;
-      player?.setChannelMuted(channel, m);
-      sink.setChannelMuted(channel, m);
+      player?.setChannelMuted(channel, m, tail);
+      sink.setChannelMuted(channel, m, tail);
+    },
+    scheduleHandBack(channel, time, tail) {
+      sink.scheduleHandBack(channel, time, tail);
+    },
+    adoptEffect(channel, tail) {
+      player?.adoptEffect(channel, tail);
+      sink.adoptEffect(channel, tail);
+    },
+    loadEffectRegisters(channel, data) {
+      player?.loadEffectRegisters(channel, data);
+      sink.loadEffectRegisters(channel, data);
+    },
+    dmaOff() {
+      player?.dmaOff();
+      sink.dmaOff();
     },
     resume() {
       sink.resume();

@@ -76,7 +76,8 @@ export class Messages {
   // Set by holdLineTick(); consumed by the next update(), which then leaves the line timer alone once.
   private lineHeld = false;
   // Set by a log clear that paints the pattern fill ($5C9A): the idle expiry and the full wipe ($5B46). A fresh scene starts
-  // NOT cleared: `$866E` sets `$14634 = $FFFF`, which the main loop's zero test never clears (game-state.md 3.10). Not saved.
+  // NOT cleared: `$866E` sets `$14634 = $FFFF`, which the main loop's zero test never clears (game-state.md 3.10). The exit of
+  // the disk menu then sets it to 1 (`leaveDiskMenu`), so in the game itself the first pass clears the panel. Not saved.
   private cleared = false;
   // The log-full dialog ($C4EC, game-text.md section 5 step 4). `logFull` holds the lines of the message that waits for the dialog:
   // the log is not changed until `dismissLogFull()`. `logQueue` holds further messages that need the same dialog, in order.
@@ -223,6 +224,15 @@ export class Messages {
     this.logFull = null;
     this.wipeAndInsert(lines);
     while (this.logQueue.length > 0 && this.logFull === null) this.addLog(this.logQueue.shift()!);
+  }
+
+  /**
+   * `$80AE`, in the tail of every accepted disk-menu exit: the idle timer becomes 1, so the next VBL ends it and the main loop's
+   * idle clear (`$15850`) empties the log and paints the fill, protected entries included. A log entry added before that starts
+   * the 500 frames again and cancels the clear, as in the original.
+   */
+  leaveDiskMenu(): void {
+    this.logIdle = 1;
   }
 
   // $9A36: once per game day the protect counters of the log entries count down.

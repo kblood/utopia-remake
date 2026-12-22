@@ -65,7 +65,8 @@ const LAND_CELL_BLOCK = 0x5000; // $41DA: a ship cannot land on a blocked or occ
 const LANDING_FLAG_PTR = 0x1424c; // $41DA -> $43BC: flag-byte pointer of the landing cell, one pair for all ships
 const LANDING_MAP_PTR = 0x14250; // and its map-word pointer
 const MAP_WORDS = 0x3f256; // map word of cell (0, 0)
-const TILE_ACID = 0x61; // enemy ground units standing on it take damage ($11ECA)
+const TILE_ACID = 0x61; // the mine: enemy ground units on its cell centre take damage ($11ECA)
+const TILE_RUBBLE = 0x9e;
 const TILE_PAD = 0x48; // launch pad tile
 const GUN_A = 0x1f;
 const GUN_B = 0x0f;
@@ -508,7 +509,9 @@ export class EnemySystem {
     });
     this.sim.fleet.setReservationRelease((ship, blasted) => this.releaseShip(ship, this.extra(ship), blasted));
     this.sim.fleet.setMissileDaily((m) => this.dailyMissile(m)); // $ACE2 for every missile, launched or restored
-    const leave = (u: Walker): void => this.destroyGround(u as Enemy, false);
+    const leave = (u: Walker): void => {
+      this.destroyGround(u as Enemy, false);
+    };
     this.walkEnv = {
       cells: this.cells,
       flags: this.flags,
@@ -516,6 +519,9 @@ export class EnemySystem {
       canEnter: (word, u) => !(word & BLOCKED) || (u.type === UNIT_ADVANCED && (word & TILE_ID_MASK) >= ROCK_FIRST_ID),
       leave,
       entered: (u, x, y) => this.claimGround(u as Enemy, x, y),
+      // $11988 sets bit 1 of $156A8 around the enemy walker's $38E2 call only, so $39B0-$39CC tests the mine tile for it and
+      // not for the own tanks. The target cell itself is not tested: the arrival exit comes first.
+      atCentre: (u) => this.acid(u as Enemy),
     };
     this.crushEnv = {
       cells: this.cells,
@@ -846,9 +852,10 @@ export class EnemySystem {
   // left in the freed slot (`groundFlagPointers`), so an enemy that dies before its first claim releases a STALE cell
   // (none when the pointer is 0 / not playable) and leaves its own spawn cell's map bit set. Static trace plus one staged
   // live capture (enemies.md section 6), not broad parity.
-  destroyGround(e: Enemy, explosion: boolean): void {
+  // Returns the index of the map word A6 still names afterwards, or -1 (clobbered, or a pointer that names no playable cell).
+  destroyGround(e: Enemy, explosion: boolean): number {
     const at = this.groundSlots.indexOf(e);
-    if (at < 0) return;
+    if (at < 0) return -1;
     this.groundSlots[at] = null; // the slot is freed in place: survivors keep their slots
     const target = resolveCellFlagPointer(this.groundFlagPointers[at]);
     const reserved = target.kind === "playable";
@@ -856,8 +863,11 @@ export class EnemySystem {
     this.s.setWord(0x142a2, Math.max(0, this.s.word(0x142a2) - 1));
     this.s.setLong(KILLS, this.s.long(KILLS) + 1);
     const clobbered = this.sim.takeBlastMark(explosion) && this.explode(e.x, e.y, 0, true);
-    if (reserved && !clobbered) this.cells[mapIndex(target.x, target.y)] &= ~OCCUPIED;
     this.dirty = true;
+    if (!reserved || clobbered) return -1;
+    const word = mapIndex(target.x, target.y);
+    this.cells[word] &= ~OCCUPIED;
+    return word;
   }
 
   // $11C30: an enemy aircraft is gone (also when it flies off the map); the colony gains 50 morale. The air-layer bit
@@ -1103,12 +1113,16 @@ export class EnemySystem {
     walkerStep(g, this.crushEnv);
   }
 
-  // $11ECA: standing on an acid tile hurts; returns true when the unit died.
+  // $11ECA: a mine (tile $61) hurts the enemy ground unit on its cell centre; returns true when the unit died. The mine stays,
+  // except when the kill's blast left A6 alone (in view with all 30 effect slots in use): then `$11EF2`-`$11EFC` turns the map
+  // word A6 names into rubble ($6A8C with $9E, whose flag byte is 0). In every other case that write hits the original's own
+  // sound descriptor `$149C`; this bug of the original is documented in enemies.md section 3 and not reproduced.
   private acid(g: Enemy): boolean {
     if ((this.cells[g.y * MAP_WIDTH + g.x] & TILE_ID_MASK) !== TILE_ACID) return false;
     g.hp = s8(g.hp - (this.s.byte(0x13116) + 2 * this.s.byte(0x14592)));
     if (g.hp > 0) return false;
-    this.destroyGround(g, true);
+    const word = this.destroyGround(g, true);
+    if (word >= 0) this.cells[word] = (this.cells[word] & 0xe800) | TILE_RUBBLE;
     return true;
   }
 

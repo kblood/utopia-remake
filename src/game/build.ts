@@ -5,12 +5,15 @@
 
 import { MAP_HEIGHT, MAP_WIDTH, TILE_ID_MASK } from "../data/scenario.js";
 import { Construction, SITE_TILE, TILE_WAREHOUSE } from "./construction.js";
+import { allocateJobs } from "./jobs.js";
 import { divuQ, mulu } from "./sim-math.js";
 import { T, type World } from "./world.js";
 
 export { SITE_TILE };
 const TILE_CLEARED = 0x38;
-const TILE_DRILL = 0x3c;
+const TILE_DRILL = 0x3c; // the Space Moss Converter
+// $77B2: the workplaces whose demolition runs the job allocation (11 words; $0E is listed three times).
+const WORKPLACE_TILES: ReadonlySet<number> = new Set([0x3d, 0x3e, 0x60, 0x36, 0x45, 0x46, 0x0e, 0x04, 0x43]);
 
 const V = {
   freeColonists: 0x13136,
@@ -37,6 +40,7 @@ export const MSG = {
   noFreeSlot: 3,
   blocked: 2,
   mustBeConnected: 1,
+  mossOnly: 0x8c, // $6C42: the Space Moss Converter anywhere but on space moss
   tooFar: 0x127,
   demolishRefused: 0x58,
   sportsEvent: 0x5e, // $6C72: refused while a sports event is in progress (bit 1 of $144B1)
@@ -63,6 +67,9 @@ export class Builder {
   // A click refused for lack of money drops the selection; $15EF0 (placement) also leaves build mode.
   // The owner of the mode (controls.ts) sets this.
   onBuildCancelled: (leaveBuildMode: boolean) => void = () => {};
+  // The tile the player has picked in build mode ($142B2), 0 without a selection. $6F22 reads this global even when an Explorer
+  // builds its launchpad ($7736). The owner of the selection (controls.ts) sets this.
+  pickedTile: () => number = () => 0;
 
   constructor(
     private readonly world: World,
@@ -133,16 +140,17 @@ export class Builder {
     return offsets.some(([dx, dy]) => at(dx, dy));
   }
 
-  // $6F22: 0 = free, -1 = blocked, -0x8c = the drill needs ground tiles $94-$9B.
+  // $6F22: 0 = free, -1 = blocked, -0x8c = the Space Moss Converter needs space moss (tiles $94-$9B) under its origin cell.
+  // `selected` is the player's global selection $142B2, not the tile being built.
   private occupancy(selected: number, x: number, y: number, size: number): number {
     const cells = this.world.cells;
     const offsets = size === 1 ? [[0, 0]] : [[0, 0], [1, 0], [0, 1], [1, 1]];
     const blocked = offsets.some(([dx, dy]) => (cells[this.cellIndex(x + dx, y + dy)] & FLAG_BLOCK_MASK) !== 0);
     const origin = cells[this.cellIndex(x, y)] & TILE_ID_MASK;
-    const onGround = origin >= 0x94 && origin < 0x9c;
+    const onMoss = origin >= 0x94 && origin < 0x9c;
     if (selected === TILE_DRILL) {
-      if (blocked) return onGround ? 0 : -1;
-      return onGround ? -0x8c : 0;
+      if (onMoss) return 0; // $6F76 / $6F9C: moss is accepted with or without a blocking flag
+      return blocked ? -1 : -0x8c;
     }
     return blocked ? -1 : 0;
   }
@@ -168,7 +176,7 @@ export class Builder {
     }
     const occ = this.occupancy(tile, x, y, size);
     if (occ < 0) {
-      this.say(occ === -0x8c ? MSG.mustBeConnected : MSG.blocked);
+      this.say(occ === -0x8c ? MSG.mossOnly : MSG.blocked);
       return false;
     }
     if (tile === 0x61) return this.clearGround(selection, x, y);
@@ -224,10 +232,11 @@ export class Builder {
 
   // $771E: an Explorer hovering over (x, y) builds a launchpad on the 2x2 cells starting there. It pays the price of
   // the type at $133DA at once, needs no workers and no connection to the base, and leaves a construction site that
-  // turns into tile $48 when its weeks run out. False (message $E9, or $EA without money) when it cannot.
+  // turns into tile $48 when its weeks run out. False (message $E9, or $EA without money) when it cannot. Original quirk:
+  // $6F22 looks at the player's selection, so with the Space Moss Converter picked the pad needs a space moss origin cell.
   placeLaunchpad(x: number, y: number): boolean {
     const s = this.s;
-    if (!this.inRange(x, y) || this.occupancy(TILE_LAUNCHPAD, x, y, 4) < 0) {
+    if (!this.inRange(x, y) || this.occupancy(this.pickedTile(), x, y, 4) < 0) {
       this.say(MSG.padRefused);
       return false;
     }
@@ -288,7 +297,7 @@ export class Builder {
     const id = this.world.cells[this.cellIndex(x, y)] & TILE_ID_MASK;
     let ox = x;
     let oy = y;
-    if (id >= 0x62) return -1;
+    if (id >= 0x62 || id === SITE_TILE) return -1; // $72CE, $732E: sites are looked up by $753C (findSite)
     if (id >= 0x48 && id < 0x60) {
       const part = (id - 0x48) & 3;
       ox -= part & 1;
@@ -307,6 +316,22 @@ export class Builder {
     return -1;
   }
 
+  // $753C: the construction-site record that covers cell (x, y), or -1. Every cell of a 2x2 site holds tile $32, so the cell
+  // alone does not say which part it is: a record matches at its origin, or at the three other cells when its target is a
+  // 2x2 tile ($48-$5F). The scan has no $142C2 budget (the original runs on until it finds one; here it ends with the table).
+  private findSite(x: number, y: number): number {
+    const o = this.world.objects;
+    for (let i = 0; i < o.length; i += 8) {
+      if (((o[i] << 8) | o[i + 1]) !== SITE_TILE) continue;
+      const dx = (x - o[i + 4]) & 0xff;
+      const dy = (y - o[i + 5]) & 0xff;
+      if ((dx | dy) === 0) return i;
+      const target = (o[i + 2] << 8) | o[i + 3];
+      if ((dx | dy) === 1 && target >= 0x48 && target < 0x60) return i;
+    }
+    return -1;
+  }
+
   // $7372: a left click on map cell (x, y) in demolish mode.
   //
   // `blast`, when given, receives the cells `$75A8` writes into the `$7C28` list, which only the REAL-BUILDING path ($74D6)
@@ -314,8 +339,8 @@ export class Builder {
   // type's first-word size is not 1). Clearing ground, cancelling a construction site (`$74FE`) and every refusal leave it
   // empty. `$12332` (`Sim.bomb`) calls `$1237C` once per listed cell; a plain click (`$7372` alone) never does.
   demolish(x: number, y: number, blast?: [number, number][], bombing = false): boolean {
-    const slot = this.findObject(x, y);
     const cellId = this.world.cells[this.cellIndex(x, y)] & TILE_ID_MASK;
+    const slot = cellId === SITE_TILE ? this.findSite(x, y) : this.findObject(x, y);
     if (slot < 0) {
       if (cellId === 0x61 || (cellId >= 0x94 && cellId <= 0x9b) || cellId === TILE_CLEARED) {
         this.writeBuilding(0x9e, x, y, 1);
@@ -373,6 +398,8 @@ export class Builder {
     // $74D6 -> $6FC4 (not $6A8C): the cleared tile id goes into every footprint cell unchanged, so a 2 x 2 building
     // leaves $38 in all four cells, not $38..$3B.
     this.markCells(TILE_CLEARED, o[slot + 4], o[slot + 5], s.byte(t + 1));
+    // $74E2-$74F8: the staff of a removed workplace is released at once (first to vacancies elsewhere, then to the free pool).
+    if (WORKPLACE_TILES.has(tile)) allocateJobs(this.world, 0);
     return true;
   }
 

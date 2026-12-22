@@ -231,6 +231,81 @@ function crossings(buf, from, to) {
 }
 
 {
+  // What the original does with the DMA around effects and switches (Copperline captures, audio-verification.md). The module
+  // sample is +100, the "effect" is -100, so the sign of the output tells which one sounds.
+  const tick = 44100 / TICK_RATE;
+  const at = (ticks) => Math.round((LEAD_IN_TICKS + ticks) * tick);
+  const make = (loop) => {
+    const data = Int8Array.from([0, 0, 0, 0, ...Array(7996).fill(100)]);
+    const cells = [
+      { pattern: 0, row: 0, channel: 0, period: 428, sample: 1 },
+      { pattern: 0, row: 12, channel: 0, period: 428, sample: 1 },
+    ];
+    return new ModPlayer(parseMod(buildMod({ cells, sample: { data, loop } })), { sampleRate: 44100, separation: 0, paulaFilter: "none" });
+  };
+  const effect = new Int8Array(2000).fill(-100);
+  const run = (player, from, to) => {
+    const l = new Float32Array(to - from);
+    player.render(l, new Float32Array(to - from));
+    return l;
+  };
+  const extremes = (l) => [Math.min(...l), Math.max(...l)];
+  for (const loop of [true, false]) {
+    const kind = loop ? "looped sample" : "one-shot";
+    const p = make(loop);
+    run(p, 0, at(10));
+    p.setChannelMuted(0, true);
+    run(p, at(10), at(20));
+    // 1000 bytes left: about 121 ms at the module's period 428
+    p.setChannelMuted(0, false, { data: effect, pos: 1000 });
+    const l = run(p, at(20), at(40));
+    const change = l.findIndex((v) => v >= 0);
+    const expected = (1000 * 428 * 44100) / PAL_CLOCK;
+    check(`hand-back, ${kind}: the rest of the effect plays at the module's period first`, Math.abs(change - expected) < 3, `${change} frames, expected ${expected.toFixed(1)}`);
+    const [, after] = extremes(l.subarray(change + 200));
+    check(`hand-back, ${kind}: then ${loop ? "the module's loop" : "silence until the next note"}`, loop ? after > 0.1 : after === 0, String(after));
+
+    const q = make(loop);
+    run(q, 0, at(10));
+    q.setChannelMuted(0, true);
+    q.scheduleHandBack(0, 4000, { data: effect, pos: 1000 });
+    const s = run(q, 0, 6000);
+    check(`hand-back, ${kind}: a scheduled one happens at its frame`, s.findIndex((v) => v !== 0) === 4000 && !q.isChannelMuted(0));
+    q.setChannelMuted(0, true);
+    q.scheduleHandBack(0, 1000, { data: effect, pos: 0 });
+    q.setChannelMuted(0, true);
+    check(`hand-back, ${kind}: a later mute call cancels it`, extremes(run(q, 0, 3000)).every((v) => v === 0) && q.isChannelMuted(0));
+
+    const c = make(loop);
+    run(c, 0, at(10));
+    c.dmaOff();
+    const [, resumed] = extremes(run(c, at(10), at(40)));
+    check(`dmaOff, ${kind}: ${loop ? "starts again in its loop" : "stays silent"}`, loop ? resumed > 0.1 : resumed === 0, String(resumed));
+    run(c, at(40), at(72));
+    check(`dmaOff, ${kind}: the next note sounds`, extremes(run(c, at(72), at(76)))[1] > 0.1);
+
+    const f = make(loop);
+    run(f, 0, at(10));
+    f.dmaOff();
+    f.loadEffectRegisters(0, effect);
+    const first = run(f, at(10), at(40));
+    const heard = first.findIndex((v) => v < 0);
+    const ends = first.findIndex((v, i) => i > heard && v >= 0);
+    check(`dmaOff, ${kind}: an effect started while the music was off is latched once at the resume`, heard >= 0 && heard <= tick + 1 && Math.abs(ends - heard - (2000 * 428 * 44100) / PAL_CLOCK) < 3, `${heard}..${ends}`);
+  }
+  const cutVoice = make(true);
+  run(cutVoice, 0, at(10));
+  cutVoice.setChannelMuted(0, true);
+  cutVoice.setChannelMuted(0, false, null);
+  check("hand-back after the effect was cut: silent until the next note, a looped sample included", extremes(run(cutVoice, at(10), at(70))).every((v) => v === 0) && extremes(run(cutVoice, at(70), at(76)))[1] > 0.1);
+  const stuck = make(true);
+  run(stuck, 0, at(10));
+  stuck.setChannelMuted(0, true);
+  stuck.dmaOff();
+  check("dmaOff: a voice an effect holds does not come back by itself", extremes(run(stuck, at(10), at(80))).every((v) => v === 0));
+}
+
+{
   // "paula" output: the mean of the held sample values over each output sample
   const d = Int8Array.from([10, 20, 30, 40]);
   const near = (a, b) => Math.abs(a - b) < 1e-9;
@@ -302,7 +377,10 @@ function crossings(buf, from, to) {
     check("worklet: used instead of a ScriptProcessor", nodes.length === 1 && scriptProcessors === 0);
     const ref = new ModPlayer(loadSong(disk, 1), { sampleRate: 48000, paulaFilter: "none" });
     ref.setChannelMuted(2, true);
-    const [refL, refR] = renderAll(ref, 128 * 2000);
+    const [refL, refR] = [new Float32Array(256000), new Float32Array(256000)];
+    ref.render(refL, refR, 0, 128000);
+    ref.dmaOff(); // the pause below
+    ref.render(refL, refR, 128000, 128000);
     const a = pull(node, 1000);
     music.setActive(false);
     const quiet = pull(node, 50);

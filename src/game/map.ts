@@ -480,6 +480,12 @@ export class MapScene {
     // "focus" ($11432): Sim.alerts stores the view bookmark and lights the second warning light.
   }
 
+  /** The accepted exit of the disk menu, `$802C`: the eclipse exchange (`Sim.leaveDiskMenu`), then `$80AE`, which clears the message log. */
+  leaveDiskMenu(): void {
+    this.sim.leaveDiskMenu();
+    this.messages.leaveDiskMenu();
+  }
+
   // Shows a string-table message on the message line / log. A line message said by the input poll (a placement or demolition
   // refusal, a building-select text such as the scaffold, mine or power texts) is drawn at once by the original's `$551A`
   // (game-text.md section 4), so the poll's presentation takes the flag below. Pass-time and window-stage messages do not set it.

@@ -332,6 +332,19 @@ for (let sc = 0; sc < records.length; sc++) {
   check("tank yard: goods are untouched when the counter is already $FF", normal.good1 === 100);
 }
 
+// --- scientist requisition ($111A6): the strings $E5 / $E6 belong to the dialog, no line or log message is posted ---
+{
+  const { state, sim } = fresh(0, 9);
+  state.setLong(0x13142, 40);
+  state.setLong(A.money, 100000);
+  const pushed = sim.messages.length;
+  const asked = sim.events.length;
+  sim.eventScientistsRequisition(100);
+  const posted = sim.messages.slice(pushed);
+  check("scientist requisition: the event ran (the dialog was asked)", sim.events.length > asked || state.long(A.money) !== 100000 || state.long(0x13142) !== 40);
+  check("scientist requisition: $E5 / $E6 are not posted as messages", !posted.includes(0xe5) && !posted.includes(0xe6), JSON.stringify(posted));
+}
+
 // --- mine collapse ($11090) -----------------------------------------------------------------------
 {
   const hit = [];

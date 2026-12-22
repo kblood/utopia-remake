@@ -47,6 +47,13 @@ crusher; everything below is therefore [V]-by-trace with the single-source cavea
   call only sets it and returns (every second call does nothing); if it was set the bit is now clear and the counter becomes `counter - 1`, below 0 becomes 7,
   stored back, and `+$14 = $12D60[counter]`. Then the shared walk step runs with byte arithmetic: offset += velocity as `add.b`, compared with the `$4C1A[dir]`
   distance as `cmp.b`, both wrapping at 256.
+- **Mine tile `$61` ("acid") and the ground walkers (STATIC, Disk.1, 2026-12-22; no emulator run; port `walkEnv.atCentre` / `EnemySystem.acid`).** The enemy tanks and
+  other walkers (types `$16`/`$17`) take the same damage as the crusher: `$11988` sets bit 1 of `$156A8` around the enemy walker's `$38E2` call only, and with that bit
+  `$39B0`-`$39CC` calls `$11ECA` when the tile under the cell centre is `$61`. The arrival exit comes first, so the target cell is not tested; own tanks never set the bit.
+  A surviving unit walks on and the mine stays. After a kill `$11EF2`-`$11EFC` writes rubble (`$6A8C`, tile `$9E`, size 1) to the map word that `$11C5C` leaves in A6. That is the
+  mine cell only when the blast leaves A6 alone, i.e. in view with all 30 effect slots in use; the remake reproduces this case.
+  **Original bug, not reproduced:** in the other cases `$1237C` has loaded A6 with the sound descriptor `$149C` (`$123DA`, `$12422`), so the tile word is written over the first
+  word of that descriptor and the mine stays. The effect of the damaged descriptor on later explosion sounds was not traced. Test: `test/enemies.mjs` (mine checks).
 - **At a cell centre.** Target reached: `$1231A` only does `st.b $B(a6)`: +B = $FF. +C, velocity, direction, pixel offset and the reservation all stay, so the crusher
   keeps its old velocity until a new target is picked and then slides one cell on in its old direction into a cell it never reserved. The reserved cell it arrived in
   keeps its occupancy bit and flag for good (the next step clears only the marks of the cell the unit now stands on), which the tests encode as a stale mark. Acid tile ($61) is checked before the direction is chosen, so not on the

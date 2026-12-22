@@ -487,6 +487,50 @@ const mutes = (l) => JSON.stringify(l.mutes);
   sfx.dispose();
 }
 
+{
+  // the register-level side of the hand-over, for links that offer it (Music does)
+  now = 50;
+  const link = fakeLink({ current: 0, active: true }); // channels 1 and 3
+  const calls = [];
+  link.setChannelMuted = (ch, m, tail) => calls.push(["mute", ch, m, tail]);
+  link.scheduleHandBack = (ch, time, tail) => calls.push(["back", ch, time, tail]);
+  link.adoptEffect = (ch, tail) => calls.push(["adopt", ch, tail]);
+  link.loadEffectRegisters = (ch, data) => calls.push(["regs", ch, data.length]);
+  link.dmaOff = () => calls.push(["dmaOff"]);
+  const sfx = createSfx(disk1, undefined, { music: link });
+  sfx.play(SFX.EXPLOSION_LOW); // frames 2501..2520 = 50.02 .. 50.40 s
+  const [, back] = calls;
+  // 19 frames of 1/50 s at 3546895 / 630 bytes per second, in an 8-byte sample
+  const pos = (0.38 * (3546895 / 630)) % 8;
+  check("sfx/registers: the end is announced with the request, with what is left of the sample", calls.length === 2 && back[0] === "back" && back[1] === 1 && near(back[2], 50.4) && near(back[3].pos, pos) && back[3].period === 630 && back[3].volume === 64);
+  now = 50.4;
+  link.block(50.4);
+  check("sfx/registers: the hand-back itself carries the same rest", calls.length === 3 && calls[2][0] === "mute" && calls[2][2] === false && near(calls[2][3].pos, pos), JSON.stringify(calls.slice(2).map((c) => [c[0], c[1], c[2], c[3]?.pos])));
+  calls.length = 0;
+  sfx.play(SFX.EXPLOSION_LOW); // channel 1 again, frames 2521..2540
+  now = 50.5;
+  link.change({ dmaOff: true, active: false, current: 0 }); // cut
+  link.change({ dmaOff: false, active: true, current: 0 });
+  now = 50.9;
+  link.block(50.9);
+  check("sfx/registers: a cut effect leaves nothing on the channel (null)", calls.at(-1)[0] === "mute" && calls.at(-1)[2] === false && calls.at(-1)[3] === null, JSON.stringify(calls.map((c) => c[0])));
+  link.change({ dmaOff: true, active: false, current: 0 });
+  calls.length = 0;
+  now = 51;
+  sfx.play(SFX.EXPLOSION_LOW); // music off: channel 0, frames 2551..
+  const node = sources[sources.length - 1];
+  now = 51.1;
+  link.block(51.1);
+  check("sfx/registers: an effect started without music leaves its sample in the module's reload registers", JSON.stringify(calls) === '[["regs",0,8]]', JSON.stringify(calls));
+  link.change({ dmaOff: false, active: true, current: 0 });
+  check("sfx/registers: music on while it sounds: the module takes the voice over", calls.at(-1)[0] === "adopt" && calls.at(-1)[1] === 0 && node.stopCalls === 1);
+  calls.length = 0;
+  sfx.setEnabled(false);
+  sfx.setEnabled(false);
+  check("sfx/registers: effects off cuts the module's voices once", JSON.stringify(calls) === '[["dmaOff"]]', JSON.stringify(calls));
+  sfx.dispose();
+}
+
 check("sfx: not one setTimeout/setInterval was armed by the model or the WebAudio layer", timerCalls === 0, `${timerCalls} call(s)`);
 
 // =================================================================================================================================

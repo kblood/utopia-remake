@@ -120,10 +120,7 @@ abstract class OrderScreen extends PanelScene {
 
   // A string with its number placeholder replaced by the digit of pin n.
   protected pinText(index: number, pin: number): number[] {
-    const text = this.ctx.strings.get(index);
-    const at = this.ctx.strings.placeholder(index);
-    if (at >= 0 && at < text.length) text[at] = 0x31 + pin;
-    return text;
+    return this.ctx.strings.patched(index, [0x31 + pin]);
   }
 
   // The icon of button 5 is the "front" image when it is available and a blank one otherwise ($DC28 / $C6B6). The press

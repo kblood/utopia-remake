@@ -467,14 +467,8 @@ class SportsScreen extends TracedPanel {
     if (this.announced) {
       this.ui.str(screen, 0x50, 24, 80, COLOR.highlight);
     } else if (weeks !== 0) {
-      const text = this.ctx.strings.get(0x51);
-      const at = this.ctx.strings.placeholder(0x51);
-      if (at >= 0) {
-        const digits = this.ui.numberText(weeks, 2);
-        digits.forEach((d, i) => {
-          if (at + i < text.length) text[at + i] = d;
-        });
-      }
+      // $C352-$C374. The German string has no offset byte, so the original drops its first letter and shows no number there.
+      const text = this.ctx.strings.patched(0x51, this.ui.numberText(weeks, 2));
       this.ui.text(screen, text, 24, 80, COLOR.highlight);
     } else {
       this.ui.str(screen, 0x4f, 24, 80, COLOR.highlight);
@@ -632,9 +626,7 @@ class TeleportScreen extends TracedPanel {
       if (p) blitIcon(screen, this.sprites, n + 1, this.rects[n].x0 - 8, this.rects[n].y1);
     });
     if (this.selected !== NO_PIN) {
-      const text = this.ctx.strings.get(0x10b);
-      const at = this.ctx.strings.placeholder(0x10b);
-      if (at >= 0 && at < text.length) text[at] = 0x31 + this.selected;
+      const text = this.ctx.strings.patched(0x10b, [0x31 + this.selected]); // $CC56-$CC74
       this.ui.text(screen, text, 68, 102, COLOR.highlight);
     }
   }

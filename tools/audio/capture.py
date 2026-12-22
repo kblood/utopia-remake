@@ -4,9 +4,15 @@
     python tools/audio/capture.py                      # boot tune + list tracks 0..3 + the button click, 60 s per tune
     python tools/audio/capture.py --targets 0 --full   # one whole song (to its first wrap plus a margin)
     python tools/audio/capture.py --wav                # also Copperline's per-channel Paula WAVs (about 1.4 MB per second)
+    python tools/audio/capture.py --wav --targets sfx,mix0,toggle3,effects3   # effects, and effects / switches over music
 
 For each target it subscribes to Copperline's `mmio` events for DMACON, ADKCON, AUD0..AUD3 and CIA-A PRA and writes every CPU
 write with its colour-clock stamp. Boot and menu driving come from tools/copperline/boot.py (stream R4).
+
+The targets sfx, mixN, toggleN and effectsN (N = track) call the original's own routines at the disk-menu loop top $7EF6: the
+effect request $11B4 (with a descriptor of the table $1490, optionally its volume word written first, as $1237C does), the
+music switch $1062, the effects switch $10BC and the track loader $110A. Only the program counter, a6 and one return address
+are set from outside; everything that reaches Paula is the original's code. meta.json lists the calls with their time stamps.
 
 Output (default captures/audio/streams/{boot,track0..3,click}/, git-ignored; holds game audio data, never commit it):
     writes.jsonl   one [cck, frame, vpos, offset, size, value, pc] per write; offset is the custom register offset,
@@ -52,6 +58,40 @@ LIST_ROW = 9
 SLICE = 1.0  # emulated seconds per run request: keeps the server's bounded event queue from overflowing
 # first-wrap durations (notes/formats/music.md) plus a margin, used by --full
 FULL_SECONDS = {"boot": 440, "0": 165, "1": 525, "2": 370, "3": 440}
+
+
+SCRIPT_KINDS = ("mix", "toggle", "effects")
+ADDR_MUSIC_SWITCH = 0x1062
+ADDR_EFFECTS_SWITCH = 0x10BC
+ADDR_REQUEST = 0x11B4
+ADDR_ROW = 0x8CFE  # list row the loader reads
+ADDR_DESCRIPTORS = 0x1490
+# [seconds, operation, arguments]; the scripts over music count from the end of the track load
+SCRIPTS = {
+    # no music: every effect alone, the two explosions at half volume, a same-frame pair, five requests on four channels
+    "sfx": [
+        [0.2, "sfx", 0], [2.5, "sfx", 1], [4.2, "sfx", 2], [5.4, "sfx", 3], [6.7, "sfx", 4], [7.1, "sfx", 5],
+        [7.7, "sfx", 0, 32], [10.0, "sfx", 1, 32], [11.7, "sfx", 5], [11.7, "sfx", 2], [13.0, "sfx", 0, 64],
+        [13.1, "sfx", 1, 64], [13.2, "sfx", 2], [13.3, "sfx", 3], [13.4, "sfx", 5], [16.0, "end"],
+    ],
+    # every effect over the music, two at once, a third one refused
+    "mix": [
+        [4.0, "sfx", 0, 64], [7.0, "sfx", 1, 64], [9.5, "sfx", 2], [11.5, "sfx", 3], [13.5, "sfx", 4], [14.5, "sfx", 5],
+        [16.0, "sfx", 0, 32], [16.3, "sfx", 3], [16.6, "sfx", 2], [19.0, "sfx", 1, 32], [21.0, "sfx", 2], [22.5, "sfx", 2],
+        [27.0, "end"],
+    ],
+    # music off / on: plain; with an effect running at the switch-off; effects during the pause; a reload during an effect
+    "toggle": [
+        [7.0, "music"], [8.0, "music"], [11.0, "music"], [11.5, "music"], [14.0, "sfx", 2], [14.3, "music"], [16.0, "music"],
+        [21.0, "sfx", 2], [25.0, "music"], [25.5, "sfx", 3], [25.6, "sfx", 2], [27.5, "music"], [30.0, "sfx", 0],
+        [30.4, "load"], [40.0, "end"],
+    ],
+    # effects off / on over music: idle; with an effect running; a request while off
+    "effects": [
+        [7.0, "effects"], [8.0, "sfx", 1], [9.0, "effects"], [12.0, "sfx", 0, 64], [12.5, "effects"], [13.5, "effects"],
+        [18.0, "sfx", 5], [22.0, "effects"], [22.4, "effects"], [27.0, "end"],
+    ],
+}
 
 
 class Recorder:
@@ -120,7 +160,7 @@ def find_module(m: boot.Machine, writes: list[list[int]]) -> tuple[int, bytes] |
 def save(out: Path, target: str, rec: Recorder, extra: dict) -> None:
     out.mkdir(parents=True, exist_ok=True)
     meta = {"format": "utopia-paula-writes-1", "target": target, "writes": len(rec.writes), **rec.dropped, **extra}
-    module = find_module(rec.m, rec.writes) if target != "click" else None
+    module = find_module(rec.m, rec.writes) if target not in ("click", "sfx") else None
     if module:
         meta["moduleBase"] = module[0]
         (out / "module.bin").write_bytes(module[1])
@@ -225,18 +265,72 @@ def capture_click(staged: dict, paths: boot.Paths, out: Path) -> None:
         save(out, "click", rec, {"seconds": 1.8, "startCck": pressed, "musicBits": state[1], "flags": int.from_bytes(state[2:], "big")})
 
 
+def call_at_loop(m: boot.Machine, rec: Recorder, op: str, args: list, track: int | None) -> dict:
+    """Enter one of the original's routines from the disk-menu loop top, with the state its own caller would set up."""
+    stop = m.run_to_pc(boot.ADDR_DISK_LOOP, 30, what="disk menu loop top")
+    rec.drain()
+    if op == "sfx":
+        descriptor = ADDR_DESCRIPTORS + 12 * args[0]
+        if len(args) > 1:
+            m.call("mem.write", {"addr": descriptor + 8, "data": f"{args[1]:04x}"})
+        sp = m.regs()["a7"] - 4
+        m.call("mem.write", {"addr": sp, "data": f"{boot.ADDR_DISK_LOOP:08x}"})
+        m.call("regs.set", {"reg": "a7", "value": sp})
+        m.call("regs.set", {"reg": "a6", "value": descriptor})
+        target = ADDR_REQUEST
+    elif op == "load":  # $110A leaves through $82B8 / rts to its caller, like the dispatch at $8A42
+        m.call("mem.write", {"addr": ADDR_ROW, "data": f"{track:04x}"})
+        sp = m.regs()["a7"] - 4
+        m.call("mem.write", {"addr": sp, "data": f"{boot.ADDR_DISK_LOOP:08x}"})
+        m.call("regs.set", {"reg": "a7", "value": sp})
+        target = ADDR_LOADER
+    else:  # both switches end with a branch to the loop top
+        target = {"music": ADDR_MUSIC_SWITCH, "effects": ADDR_EFFECTS_SWITCH}[op]
+    m.call("regs.set", {"reg": "pc", "value": target})
+    return {"op": op, "args": args, "cck": stop["cck"], "frame": stop["frame"], "vpos": stop["vpos"]}
+
+
+def capture_script(staged: dict, paths: boot.Paths, out: Path, kind: str, track: int | None, wav: bool) -> None:
+    """Run one of SCRIPTS over no music or over `track`."""
+    name = kind if track is None else f"{kind}{track}"
+    run_dir = boot.new_run_dir(paths, f"audio-{name}")
+    machine, loaded = open_menu(staged, paths, run_dir, wav)
+    calls = []
+    with machine as m:
+        rec = Recorder(m)
+        rec.start()
+        started = m.status()["cck"]
+        if track is not None:
+            calls.append(call_at_loop(m, rec, "load", [], track))
+            while not m.byte(ADDR_MUSIC_STATE + 1) & 2:
+                rec.run(0.1)
+        begin = m.seconds()
+        for at, op, *args in SCRIPTS[kind]:
+            wait = begin + at - m.seconds()
+            if wait > 0:
+                rec.run(wait)
+            if op != "end":
+                calls.append(call_at_loop(m, rec, op, args, track))
+        rec.stop()
+        state = m.read(ADDR_MUSIC_STATE, 4)
+        save(out, name, rec, {"seconds": m.seconds() - begin, "startCck": started, "tableTrack": track, "calls": calls,
+                              "musicBits": state[1], "flags": int.from_bytes(state[2:], "big"), "wavStartSeconds": loaded})
+    keep_stems(run_dir, out, wav)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Capture the original's Paula register writes.")
     boot.add_common_arguments(parser)
-    parser.add_argument("--targets", default="boot,0,1,2,3,click", help="comma list of boot,0,1,2,3,click")
+    parser.add_argument("--targets", default="boot,0,1,2,3,click", help="comma list of boot,0,1,2,3,click,sfx,mixN,toggleN,effectsN (N = track)")
     parser.add_argument("--seconds", type=float, default=60.0, help="emulated seconds per tune (default 60)")
     parser.add_argument("--full", action="store_true", help="record each tune to past its first wrap")
     parser.add_argument("--wav", action="store_true", help="also keep per-channel Paula WAVs for the tunes")
     parser.add_argument("--out", help="stream folder (default <captures>/audio/streams)")
     args = parser.parse_args(argv)
     targets = [t.strip() for t in args.targets.split(",") if t.strip()]
-    if any(t not in ("boot", "0", "1", "2", "3", "click") for t in targets):
-        parser.error("targets are boot, 0, 1, 2, 3 and click")
+    known = {"boot", "0", "1", "2", "3", "click", "sfx"} | {f"{kind}{n}" for kind in SCRIPT_KINDS for n in range(4)}
+    if not set(targets) <= known:
+        parser.error("targets are boot, 0, 1, 2, 3, click, sfx, mixN, toggleN and effectsN")
     try:
         paths = boot.paths_from_args(args)
         streams = Path(args.out).resolve() if args.out else paths.captures / "audio" / "streams"
@@ -248,6 +342,10 @@ def main(argv: list[str] | None = None) -> int:
                 capture_boot(staged, paths, streams / "boot", seconds, args.wav)
             elif target == "click":
                 capture_click(staged, paths, streams / "click")
+            elif target == "sfx":
+                capture_script(staged, paths, streams / "sfx", "sfx", None, args.wav)
+            elif target not in ("0", "1", "2", "3"):
+                capture_script(staged, paths, streams / target, target[:-1], int(target[-1]), args.wav)
             else:
                 capture_track(staged, paths, streams / f"track{target}", int(target), seconds, args.wav)
     except boot.HarnessError as e:

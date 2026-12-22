@@ -53,6 +53,19 @@ export function ascii(text: string): number[] {
   return Array.from(text, (c) => c.charCodeAt(0));
 }
 
+// $15C5A text of a number: `digits` characters, leading zeros blanked, never negative.
+export function numberText(value: number, digits: number): number[] {
+  const v = Math.max(0, Math.floor(value)) % 10 ** digits;
+  const s = String(v).padStart(digits, "0");
+  const out: number[] = [];
+  let blank = true;
+  for (let i = 0; i < digits; i++) {
+    if (s[i] !== "0" || i === digits - 1) blank = false;
+    out.push(blank ? BLANK : s.charCodeAt(i));
+  }
+  return out;
+}
+
 export class Ui {
   readonly image: GameImage;
   private readonly picture: Uint8Array;
@@ -151,15 +164,7 @@ export class Ui {
 
   // $15C5A text of a number: `digits` characters, leading zeros blanked, never negative.
   numberText(value: number, digits: number): number[] {
-    const v = Math.max(0, Math.floor(value)) % 10 ** digits;
-    const s = String(v).padStart(digits, "0");
-    const out: number[] = [];
-    let blank = true;
-    for (let i = 0; i < digits; i++) {
-      if (s[i] !== "0" || i === digits - 1) blank = false;
-      out.push(blank ? BLANK : s.charCodeAt(i));
-    }
-    return out;
+    return numberText(value, digits);
   }
 
   // $560A: a column of numbers, one per 9 pixel row. `digits` = number of digit slots (the

@@ -12,7 +12,7 @@
 //  - createSfx: WebAudio output, shares the AudioContext of the music (webaudio.ts).
 
 import { SECTOR_SIZE } from "../data/picture.js";
-import { heldAverage, PAL_CLOCK, type Interpolation } from "./modplayer.js";
+import { heldAverage, PAL_CLOCK, type EffectTail, type Interpolation } from "./modplayer.js";
 import { TRACKS } from "./tracks.js";
 import { SfxScheduler, type MusicPair, type SfxVoice } from "./sfx-scheduler.js";
 import { sharedAudioContext, sharedPaulaInput } from "./webaudio.js";
@@ -189,7 +189,13 @@ export interface SfxMusicLink {
   readonly current: number;
   /** Music-active bit (see Music.active): only while it is set do the effects share the track's two channels. */
   readonly active: boolean;
-  setChannelMuted(channel: number, muted: boolean): void;
+  /** `tail`: what is left of the effect at the hand-back, null when its DMA was already off (`ModPlayer.setChannelMuted`). */
+  setChannelMuted(channel: number, muted: boolean, tail?: EffectTail | null): void;
+  /** Optional, the module side of the remaining register effects: see `Music`. Without them a hand-back waits for the block tick. */
+  scheduleHandBack?(channel: number, time: number, tail: EffectTail): void;
+  adoptEffect?(channel: number, tail: EffectTail): void;
+  loadEffectRegisters?(channel: number, data: Int8Array): void;
+  dmaOff?(): void;
   /**
    * Optional: be told of every music state change. Without it the state is only sampled at each `play`, so a change that
    * leaves the channel pair as it was (a reload of a track with the same pair) cannot be seen.
@@ -224,7 +230,7 @@ export interface Sfx {
   play(id: number, volume?: number): void;
   /**
    * The "effects on/off" switch of the original's music menu (default on). Switching off stops every sounding effect at
-   * once and clears the channel timers (`$10BC`); entries that were queued but not started are held and start when the
+   * once and clears the channel timers (`$10BC`), and cuts the module's voices too (DMACON `$F`); entries that were queued but not started are held and start when the
    * effects are switched on again.
    */
   setEnabled(enabled: boolean): void;
@@ -276,6 +282,10 @@ export function createSfx(disk1: Uint8Array, _disk2?: Uint8Array, options: SfxOp
   let blockTime = 0;
   const buffers = new Map<string, AudioBuffer>();
   const nodes = new Map<SfxVoice, AudioBufferSourceNode>();
+  /** Voices whose sound was cut (DMACON `$F`) while their timer runs on. */
+  const cut = new WeakSet<SfxVoice>();
+  /** What the voice that is about to be handed back leaves on the channel. */
+  const tails: (EffectTail | null | undefined)[] = [undefined, undefined, undefined, undefined];
   /** Mute state this layer last pushed into the link, per channel. */
   const pushed = [false, false, false, false];
   const detach: (() => void)[] = [];
@@ -344,22 +354,61 @@ export function createSfx(disk1: Uint8Array, _disk2?: Uint8Array, options: SfxOp
       const mute = !engine.moduleEnabled(ch);
       if (mute === pushed[ch]) continue;
       pushed[ch] = mute;
-      link.setChannelMuted(ch, mute);
+      if (mute) link.setChannelMuted(ch, true);
+      else link.setChannelMuted(ch, false, tails[ch]);
+      tails[ch] = undefined;
+    }
+  };
+
+  /** The rest of the voice's sample `frames` frames after its start (Paula repeats it from the start, as renderEffect does). */
+  const tailOf = (voice: SfxVoice, frames: number): EffectTail => {
+    const { data, period } = bank.effects[voice.effectId];
+    return { data, pos: ((frames / SFX_FRAME_RATE) * (PAL_CLOCK / period)) % data.length, period, volume: voice.volume };
+  };
+
+  /** Tell the module in advance when the voice of an effect that took it comes back, so that the tail joins without a gap. */
+  const announceEnd = (voice: SfxVoice): void => {
+    if (engine.music === null || engine.moduleEnabled(voice.channel) || cut.has(voice)) return;
+    link?.scheduleHandBack?.(voice.channel, voice.endFrame / SFX_FRAME_RATE, tailOf(voice, voice.endFrame - voice.startFrame));
+  };
+
+  /** The music was switched on: effects that started without it lose their voice to the module's registers. */
+  const musicResumed = (ctx: AudioContext): void => {
+    for (let ch = 0; ch < 4; ch++) {
+      const voice = engine.channelState(ch).timer;
+      if (!voice || cut.has(voice)) continue;
+      if (!engine.moduleEnabled(ch)) announceEnd(voice);
+      else if (link?.adoptEffect) {
+        silence(voice);
+        cut.add(voice);
+        link.adoptEffect(ch, tailOf(voice, Math.max(0, ctx.currentTime * SFX_FRAME_RATE - voice.startFrame)));
+      }
     }
   };
 
   /** Apply the model's pending events to the audio graph, then the module ownership. */
   const flush = (ctx: AudioContext | null): void => {
-    for (const e of engine.take()) {
+    const events = engine.take();
+    for (const e of events) {
+      const voice = e.voice;
       if (e.type === "queued") {
-        if (ctx) schedule(ctx, e.voice);
-      } else if (e.type === "drop" || e.type === "cut") {
-        silence(e.voice);
-      } else if (e.type === "end" && e.reason !== "expired") {
-        silence(e.voice);
+        if (ctx) schedule(ctx, voice);
+      } else if (e.type === "drop") {
+        silence(voice);
+      } else if (e.type === "cut") {
+        cut.add(voice);
+        silence(voice);
+      } else if (e.type === "start") {
+        // under active music the effect took the voice (command 7) and the module's next tick after it writes the loop registers
+        if (engine.music === null) link?.loadEffectRegisters?.(voice.channel, bank.effects[voice.effectId].data);
+      } else if (e.reason === "expired") {
+        tails[voice.channel] = cut.has(voice) ? null : tailOf(voice, voice.endFrame - voice.startFrame);
+      } else {
+        silence(voice);
       }
     }
     syncModule();
+    for (const e of events) if (e.type === "queued") announceEnd(e.voice);
   };
 
   /** Advance to the audio clock; `time` is a block time from the music (optional). */
@@ -388,6 +437,7 @@ export function createSfx(disk1: Uint8Array, _disk2?: Uint8Array, options: SfxOp
         const pair = change.active && change.current >= 0 ? musicChannels(change.current) : null;
         engine.musicChanged(frameOf(ctx), pair, change.dmaOff);
         flush(ctx);
+        if (change.active && !change.dmaOff) musicResumed(ctx);
       }),
     );
   }
@@ -411,8 +461,10 @@ export function createSfx(disk1: Uint8Array, _disk2?: Uint8Array, options: SfxOp
     setEnabled(enabled) {
       if (disposed) return;
       const ctx = sharedAudioContext();
+      const switchedOff = engine.enabled && !enabled;
       engine.setEnabled(ctx ? frameOf(ctx) : engine.frame, enabled);
       flush(ctx);
+      if (switchedOff) link?.dmaOff?.();
     },
     setVolume(v) {
       volume = Math.max(0, Math.min(1, v));

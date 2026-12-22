@@ -35,6 +35,8 @@ globalThis.AudioContext = class {
 
 const { createMusic } = await import("../dist/audio/music.js");
 const { effectChannelsFor, SfxScheduler, musicChannels } = await import("../dist/audio/sfx.js");
+const { ModPlayer } = await import("../dist/audio/modplayer.js");
+const { loadSong } = await import("../dist/audio/tracks.js");
 
 let failed = 0;
 function check(name, ok, detail = "") {
@@ -69,6 +71,17 @@ function started(track) {
   return { music, proc: processors[processors.length - 1] };
 }
 
+/** What the original leaves of a module that is switched off after `before` blocks: the position goes on, the voices are cut. */
+function cutReference(track, before, after) {
+  const player = new ModPlayer(loadSong(disk1, track), { sampleRate: 44100, paulaFilter: "none" });
+  const block = () => new Float32Array(BLOCK);
+  for (let b = 0; b < before; b++) player.render(block(), block());
+  player.dmaOff();
+  const out = new Float32Array(after * BLOCK * 2);
+  player.renderInterleaved(out);
+  return out;
+}
+
 // ---- state before anything is loaded (image default `$1580 = $FF`, bit 1 clear) ---------------------------------------------
 {
   const m = createMusic(disk1);
@@ -96,7 +109,8 @@ function started(track) {
   check("setActive(true) reports the change", sub.music.setActive(true) === true);
   check("resumed: active again, same track", sub.music.active === true && sub.music.current === 1);
   const subAfter = pull(sub.proc, AFTER);
-  check("resume continues exactly where it stopped (PCM equals the uninterrupted render)", same(subAfter, refAll.subarray(BEFORE * BLOCK * 2)) && loud(subAfter));
+  check("resume continues at the same position with the voices restarted (dmaOff at the pause)", same(subAfter, cutReference(1, BEFORE, AFTER)) && loud(subAfter));
+  check("resume is not the uninterrupted render: a one-shot note cut by the pause does not come back", !same(subAfter, refAll.subarray(BEFORE * BLOCK * 2)));
   check("resuming while active is a no-op", sub.music.setActive(true) === false);
 }
 
@@ -110,9 +124,7 @@ function started(track) {
   m.music.play(2); // same track, no restart: the loader semantics of play() leave the music active
   check("play() of the paused current track makes the music active again", m.music.active === true && m.music.current === 2);
   const resumed = pull(m.proc, 5);
-  const refLater = started(2);
-  pull(refLater.proc, 25);
-  check("play() without restart on a paused track continues from the pause position", same(resumed, pull(refLater.proc, 5)));
+  check("play() without restart on a paused track continues from the pause position", same(resumed, cutReference(2, 25, 5)));
 
   m.music.setActive(false);
   m.music.play(2, true); // `$110A` always reloads and restarts, and leaves bit 1 set

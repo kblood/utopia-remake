@@ -2,7 +2,7 @@
 // player and effect scheduler (src/audio) would program, tick by tick. Optional: skipped (exit 0) without a capture.
 //
 //   npm run build
-//   UTOPIA_AUDIO_CAPTURE_DIR=captures/audio/streams node test/audio-register-compare.mjs
+//   UTOPIA_AUDIO_CAPTURE_DIR=captures/audio/streams node test/audio-register-compare.mjs [boot|track0..3|click ...]
 //
 // The capture directory holds boot/, track0/ .. track3/ and click/ (any subset), each with writes.jsonl, meta.json and (for
 // tunes) module.bin. The game files come from UTOPIA_GAME_DIR or original/utopia-whdload. Only compared scalars are printed
@@ -87,6 +87,9 @@ function words(writes) {
   return out;
 }
 
+/** Colour clocks of one word (two samples) at period 0, which Paula counts as 65536. */
+const ZERO_WORD = 2 * 65536;
+
 /**
  * Replay the register writes into per-frame states. `frames` lists every frame that wrote an audio register, in order.
  * DMA state starts as unknown/off: the capture starts before the player's initialisation (it writes DMACON $F itself).
@@ -94,6 +97,10 @@ function words(writes) {
 function replay(writes) {
   const regs = Array.from({ length: CHANNELS }, () => ({ lch: 0, lcl: 0, len: 0, per: 0, vol: 0, dma: false }));
   const frames = [];
+  // per channel, in time order: every restart with the length of its DMA gap, and every period 0 (for compareWaves)
+  const restarts = regs.map(() => []);
+  const zeroPeriods = regs.map(() => []);
+  const off = regs.map(() => null);
   let frame = null;
   let ledOn = null;
   const odd = [];
@@ -128,10 +135,20 @@ function replay(writes) {
         if (!(w.value & (1 << ch))) continue;
         const r = regs[ch];
         if (!set) {
+          if (r.dma) off[ch] = { cck: w.cck, per: r.per };
           r.dma = false;
           frame.pending[ch].cleared = true;
         } else if (!r.dma) {
           r.dma = true;
+          if (!off[ch]) restarts[ch].push({ cck: w.cck, gap: Infinity, word: 0, zero: false });
+          else {
+            // a word that began at period 0 lasts 2 * 65536 clocks, whatever is written to the period meanwhile
+            const zero = zeroPeriods[ch].length > 0 && off[ch].cck - zeroPeriods[ch].at(-1) < ZERO_WORD;
+            const gap = w.cck - off[ch].cck;
+            const word = zero ? ZERO_WORD : 2 * off[ch].per;
+            // a note lost behind a period 0 note leaves that note going
+            restarts[ch].push({ cck: w.cck, gap, word, zero: gap < word && (zero || restarts[ch].at(-1)?.zero === true) });
+          }
           frame.pending[ch].trigger = { lc: r.lch * 0x10000 + r.lcl, len: r.len };
         }
       }
@@ -156,6 +173,7 @@ function replay(writes) {
         break;
       case 6:
         r.per = w.value;
+        if (w.value === 0) zeroPeriods[ch].push(w.cck);
         frame.hasPeriod = true;
         break;
       case 8:
@@ -166,7 +184,7 @@ function replay(writes) {
     }
   }
   close();
-  return { frames, odd, adkcon };
+  return { frames, odd, adkcon, restarts, zeroPeriods };
 }
 
 /** Byte offset of every sample inside the module file. */
@@ -272,7 +290,8 @@ function compareTune(name, dir) {
   check(`${name}: capture has no dropped events`, meta.dropped_events === 0 && meta.dropped_notifications === 0, `${writes.length} register writes`);
   const song = checkModule(name, dir, meta);
   const base = meta.moduleBase;
-  const { frames, odd, adkcon } = replay(writes);
+  const replayed = replay(writes);
+  const { frames, odd, adkcon } = replayed;
   check(`${name}: no byte or data-register writes, no audio modulation (ADKCON)`, odd.length === 0 && (adkcon & 0xff) === 0, `${odd.length} odd writes, ADKCON audio bits 0x${hex(adkcon & 0xff)}`);
 
   // player ticks: the frames that write a period
@@ -357,7 +376,7 @@ function compareTune(name, dir) {
   check(`${name}: low-pass filter bit`, bad === 0, bad ? `${bad} of ${count} ticks differ, first at tick ${first}` : `${count} ticks, original engaged on ${engaged}`);
 
   if (fs.existsSync(path.join(dir, "paula-0.wav")))
-    compareWaves(name, dir, meta, song, ticks[origFirst].cck / PAL_CLOCK - meta.wavStartSeconds, remakeFirst / rate, rate);
+    compareWaves(name, dir, meta, song, ticks[origFirst].cck / PAL_CLOCK - meta.wavStartSeconds, remakeFirst / rate, rate, ticks[origFirst].cck, replayed);
 }
 
 /** Left channel of a 32-bit float stereo WAV (Copperline's per-channel stem has equal levels on both sides). */
@@ -435,11 +454,18 @@ function bestLag(a, b, from, n, centre, radius) {
  * Sound check, only when the capture has stems: each Paula channel as Copperline rendered it against the same channel
  * rendered by ModPlayer (mono, no filter, at the original's measured tick rate so that the tempo difference reported above
  * does not enter), in 100 ms windows that may slide against each other. Informative only: emulator and mixer filtering
- * differ, so no pass threshold is claimed. The stereo stage (separation) and the webaudio output are not covered.
+ * differ, so no pass threshold is claimed. Windows that stay different are sorted by what the original wrote before them:
+ *  - period 0: an arpeggio's upper notes since the channel's last restart (the known deviation), or
+ *  - short DMA gap: the last restart switched the DMA off for less than one word of the old note. Paula looks at the DMA bit
+ *    only between two words, so the old sample may simply play on and the new note is lost. The gap is a CPU delay loop
+ *    (`$1B12`), i.e. it depends on the machine's speed (notes/formats/audio-verification.md).
+ *  - neither: unexplained.
+ * The stereo stage (separation) and the webaudio output are not covered.
  */
-function compareWaves(name, dir, meta, song, originalStart, remakeStart, tickRate) {
-  const seconds = Math.min(meta.seconds - 3, 60);
-  for (const interpolation of ["nearest", "paula", "linear"]) {
+function compareWaves(name, dir, meta, song, originalStart, remakeStart, tickRate, firstCck, { restarts, zeroPeriods }) {
+  const seconds = meta.seconds - 3;
+  // the two other interpolation modes are only of interest side by side, on the short captures
+  for (const interpolation of seconds > 100 ? ["paula"] : ["nearest", "paula", "linear"]) {
     for (let ch = 0; ch < CHANNELS; ch++) {
       const wave = readWave(path.join(dir, `paula-${ch}.wav`));
       const sr = wave.sampleRate;
@@ -457,7 +483,26 @@ function compareWaves(name, dir, meta, song, originalStart, remakeStart, tickRat
       const rs = [];
       const gains = [];
       let worst = null;
+      // a window below 0.8 is looked at again in 20 ms pieces, each with its own lag: a note, a period change or a restart that
+      // falls a fraction of a millisecond apart moves the lag inside the window, a wrong sound stays wrong in every piece
+      const piece = Math.round(sr / 50);
+      const bad = [];
+      const causes = { "period 0": new Set(), "short DMA gap": new Set(), unexplained: new Set() };
+      const cause = (t) => {
+        const from = firstCck + t * PAL_CLOCK;
+        const to = from + (n / sr) * PAL_CLOCK;
+        // the note that sounds at the window's start and every restart inside it
+        const i = restarts[ch].findLastIndex((r) => r.cck <= from);
+        const notes = restarts[ch].slice(Math.max(0, i)).filter((r) => r.cck <= to);
+        for (const note of notes) {
+          const next = restarts[ch].find((r) => r.cck > note.cck)?.cck ?? Infinity;
+          if (note.zero || zeroPeriods[ch].some((z) => z >= note.cck && z <= Math.min(to, next))) return ["period 0", note.cck];
+        }
+        const lost = notes.find((r) => r.gap < r.word);
+        return lost ? ["short DMA gap", lost.cck] : ["unexplained", t];
+      };
       const start = Math.round(remakeStart * sr);
+      const short = restarts[ch].filter((r) => r.gap < r.word);
       for (let from = start; from + n < frames; from += n) {
         if (level(left, from, n) < 0.002) {
           silent++;
@@ -474,13 +519,28 @@ function compareWaves(name, dir, meta, song, originalStart, remakeStart, tickRat
         }
         rs.push(found.r);
         gains.push(found.gain);
+        if (found.r < 0.8) {
+          let low = 0;
+          let heard = 0;
+          for (let p = from; p + piece <= from + n; p += piece) {
+            if (level(left, p, piece) < 0.002) continue;
+            heard++;
+            if (bestLag(wave.data, left, p, piece, lag, Math.round(sr * 0.002)).r < 0.8) low++;
+          }
+          if (low * 2 > heard) {
+            const t = (from - start) / sr;
+            const [why, id] = cause(t);
+            causes[why].add(id);
+            bad.push(t);
+          }
+        }
         if (!worst || found.r < worst.r) worst = { r: found.r, t: (from - start) / sr };
       }
       const quantile = (list, q) => (list.length ? [...list].sort((x, y) => x - y)[Math.floor(q * (list.length - 1))] : NaN);
       console.log(
         `info ${name}: wave channel ${ch} (${interpolation}): ${rs.length} windows of 100 ms (${silent} silent), correlation median ${quantile(rs, 0.5).toFixed(3)}, ` +
-          `5th percentile ${quantile(rs, 0.05).toFixed(3)}, ${rs.filter((r) => r < 0.8).length} below 0.8${worst ? ` (worst ${worst.r.toFixed(3)} at ${worst.t.toFixed(1)} s)` : ""}; ` +
-          `level original/remake median ${quantile(gains, 0.5).toFixed(4)} (5..95 % ${quantile(gains, 0.05).toFixed(4)}..${quantile(gains, 0.95).toFixed(4)})`,
+          `5th percentile ${quantile(rs, 0.05).toFixed(3)}, ${rs.filter((r) => r < 0.8).length} below 0.8 (${bad.length} of them in most of their 20 ms pieces too${bad.length ? `; notes with period 0: ${causes["period 0"].size}, lost in a short DMA gap: ${causes["short DMA gap"].size}, unexplained windows: ${[...causes.unexplained].map((t) => t.toFixed(1)).join(" ") || "none"}` : ""})${worst ? ` (worst ${worst.r.toFixed(3)} at ${worst.t.toFixed(1)} s)` : ""}; ` +
+          `level original/remake median ${quantile(gains, 0.5).toFixed(4)} (5..95 % ${quantile(gains, 0.05).toFixed(4)}..${quantile(gains, 0.95).toFixed(4)}); ${short.length} of ${restarts[ch].length} restarts had a DMA gap shorter than one word`,
       );
     }
   }
@@ -520,7 +580,9 @@ function compareClick(dir) {
 }
 
 let compared = 0;
+const only = process.argv.slice(2);
 for (const name of ["boot", ...TRACKS.map((_, i) => `track${i}`), "click"]) {
+  if (only.length && !only.includes(name)) continue;
   const dir = path.join(captureDir, name);
   if (!fs.existsSync(path.join(dir, "meta.json"))) {
     console.log(`skip ${name}: not in the capture directory`);

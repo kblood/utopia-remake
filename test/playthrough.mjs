@@ -271,6 +271,7 @@ function scrollWalk(dir, expect, label) {
   settle();
   let stopped = false;
   for (let i = 0; i < 480; i++) {
+    settle(); // a random offer or announcement may open during the walk (the generator continues from game to game); answer it, walk on
     if (stageNow() !== "map") { stopped = true; break; }
     upd(at(true, x, y));
   }

@@ -181,6 +181,25 @@ class Channel {
   hwPeriod = 0;
   hwVolume = 0;
   muted = false;
+  /** The channel's bit in the player's DMA word (`$250C`), which every tick writes to DMACON again. */
+  dma = false;
+  /** A sound effect's sample that was written to AUDxLC/LEN while the player stood still: the next DMA start latches it. */
+  foreign: Int8Array | null = null;
+  /** The voice comes back in `frames` output frames (see `scheduleHandBack`). */
+  handBack: { frames: number; tail: EffectTail } | null = null;
+  /** The voice plays an effect it took over at a resume; its DMA is already on, so the restart leaves it alone. */
+  adopted = false;
+}
+
+/**
+ * The rest of a sound effect's sample on a channel that goes back to the module: Paula plays on from byte `pos` to its end, with
+ * the effect's own period and volume until the module's next tick writes its own.
+ */
+export interface EffectTail {
+  data: Int8Array;
+  pos: number;
+  period?: number;
+  volume?: number;
 }
 
 export type Interpolation = "paula" | "linear" | "nearest";
@@ -252,6 +271,8 @@ export class ModPlayer {
   private tickLeft = 0;
   private ticks = 0;
   private wraps = 0;
+  /** DMACON was cleared behind the player's back: the next tick's DMA write restarts the voices. */
+  private dmaRestart = false;
 
   constructor(song: ModSong, options: ModPlayerOptions = {}) {
     this.song = song;
@@ -289,6 +310,7 @@ export class ModPlayer {
     this.tickLeft = 0;
     this.ticks = 0;
     this.wraps = 0;
+    this.dmaRestart = false;
     // The game player's module initializer sets CIA-A PRA bit 1: filter bypassed.
     this.ledFilterOn = false;
     this.onPaulaFilterChange?.(false);
@@ -324,12 +346,80 @@ export class ModPlayer {
    * from the player's DMA word, and note triggers are skipped while the voice is taken. So the note that was sounding (or that
    * fell due meanwhile) never resumes: after the hand-back only the reload registers are alive, i.e. a looped sample goes on in
    * its loop and a one-shot sample stays silent until the channel's next note. Repeating the current state changes nothing.
+   *
+   * Command 8 does not touch the DMA (captured, notes/formats/audio-verification.md): an effect that is still sounding plays on
+   * to the end of its sample at the module's period and volume, and only then does Paula reload the module's loop. `tail` is that
+   * rest; null = the effect's DMA had been switched off, so the voice stays silent until its next note; omitted = no effect
+   * sample is left, straight into the loop.
    */
-  setChannelMuted(channel: number, muted: boolean): void {
+  setChannelMuted(channel: number, muted: boolean, tail?: EffectTail | null): void {
     const c = this.channels[channel];
-    if (!c || c.muted === muted) return;
+    if (!c) return;
+    c.handBack = null;
+    if (c.muted === muted) return;
     c.muted = muted;
-    c.playing = !muted && this.reload(c, 0);
+    c.foreign = null;
+    if (muted) c.dma = false;
+    if (muted || tail === null) c.playing = false;
+    else if (tail) this.playTail(c, tail);
+    else c.playing = this.reload(c, 0);
+  }
+
+  /** Hand a taken voice back `frames` output frames from now. Any later mute call for the channel or `dmaOff` cancels it. */
+  scheduleHandBack(channel: number, frames: number, tail: EffectTail): void {
+    const c = this.channels[channel];
+    if (c?.muted) c.handBack = { frames: Math.max(0, Math.round(frames)), tail };
+  }
+
+  /**
+   * The module takes over an effect that is sounding on a voice it owns: the music was switched on while an effect ran that had
+   * been requested without music (no command 7). The next tick simply writes the module's period and volume to the channel.
+   */
+  adoptEffect(channel: number, tail: EffectTail): void {
+    const c = this.channels[channel];
+    if (!c || c.muted) return;
+    c.foreign = null;
+    c.adopted = true;
+    this.playTail(c, tail);
+  }
+
+  /** An effect started on the channel while the player stands still: AUDxLC/LEN now hold its sample instead of the module's loop. */
+  loadEffectRegisters(channel: number, data: Int8Array): void {
+    const c = this.channels[channel];
+    if (c && !c.muted) c.foreign = data;
+  }
+
+  /**
+   * DMACON `$F` outside the player (music switched off `$1062`, effects switched off `$10BC`): every voice is cut. The next tick
+   * writes the DMA word again, which starts each voice in it from its reload registers: a looped sample resumes in its loop, a
+   * one-shot stays silent until its next note (captured, notes/formats/audio-verification.md).
+   */
+  dmaOff(): void {
+    for (const c of this.channels) {
+      c.playing = false;
+      c.handBack = null;
+      c.adopted = false;
+    }
+    this.dmaRestart = true;
+  }
+
+  private playTail(c: Channel, tail: EffectTail): void {
+    c.playData = tail.data;
+    c.end = tail.data.length;
+    c.pos = tail.pos;
+    c.hwPeriod = tail.period ?? c.hwPeriod;
+    c.hwVolume = tail.volume ?? c.hwVolume;
+    c.playing = c.pos < c.end || this.reload(c, c.pos - c.end);
+  }
+
+  /** The DMACON write of the first tick after `dmaOff`: runs before the tick, because notes of the tick itself start afresh. */
+  private restartDma(): void {
+    this.dmaRestart = false;
+    for (const c of this.channels) {
+      if (!c.dma || c.muted || c.adopted) continue;
+      if (c.foreign) this.playTail(c, { data: c.foreign, pos: 0 });
+      else c.playing = this.reload(c, 0);
+    }
   }
 
   isChannelMuted(channel: number): boolean {
@@ -365,7 +455,13 @@ export class ModPlayer {
         this.tick();
         this.tickLeft += (this.sampleRate * 2.5) / this.bpm;
       }
-      const n = Math.min(count - done, Math.max(1, Math.ceil(this.tickLeft)));
+      let n = Math.min(count - done, Math.max(1, Math.ceil(this.tickLeft)));
+      for (let ch = 0; ch < CHANNELS; ch++) {
+        const h = this.channels[ch].handBack;
+        if (h && h.frames <= 0) this.setChannelMuted(ch, false, h.tail);
+        else if (h) n = Math.min(n, h.frames);
+      }
+      for (const c of this.channels) if (c.handBack) c.handBack.frames -= n;
       this.mix(left, right, offset + done, n);
       this.tickLeft -= n;
       done += n;
@@ -481,6 +577,11 @@ export class ModPlayer {
   // --- replayer --------------------------------------------------------------------------------
 
   private tick(): void {
+    if (this.dmaRestart) this.restartDma();
+    for (const c of this.channels) {
+      c.adopted = false;
+      if (!c.muted) c.foreign = null; // the tick writes the module's loop registers again
+    }
     this.ticks++;
     this.counter++;
     if (this.counter < this.speed) {
@@ -608,6 +709,7 @@ export class ModPlayer {
       c.pos = c.loopStart;
       c.playing = true;
     }
+    c.dma = !c.muted;
     if (c.muted) c.playing = false; // the voice is taken: no DMA start, only the reload registers change
   }
 

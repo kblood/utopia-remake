@@ -1,5 +1,8 @@
 # Audio verification: remake against the original (Paula writes and per-channel sound)
 
+**Newest results: "Third pass, 2026-12-22" at the end.** It covers the full songs with sound, all effects, effects over music and the
+browser output, and replaces the matching entries under "Limits" and "Still open" below.
+
 First comparison of the remake's music and button click with the running original. Evidence labels as in the other notes. Everything
 here holds for one environment: Copperline 1.0.1, the harness of `capture-harness.md` (the player's WHDLoad 1.2 files, Kickstart
 40.68 A1200). Captures stay in the git-ignored `captures/` folder.
@@ -253,5 +256,111 @@ it (same ok / FAIL lines as before, 60 s set and full songs).
 
 ### Still open after this pass
 
-- The hand-back and the effect tail (`sfx.md`, consequences 6 and 7) have no capture with an effect during music.
-- The live recording is Chrome only, without a real sound device, and covers music without effects.
+- (Closed by the third pass) the hand-back and the effect tail had no capture with an effect during music; the live recording
+  covered music without effects.
+- The live recording is Chrome only, without a real sound device.
+
+## Third pass, 2026-12-22: full songs with sound, all effects, music with effects, browser output
+
+Same environment as above. "Remake" is the code after the fixes listed below.
+
+### Method
+
+```
+npm run build
+python tools/audio/capture.py --targets 0 --full --wav --out captures/audio/streams-full-wav       # also 1, 2, 3, boot
+UTOPIA_AUDIO_CAPTURE_DIR=captures/audio/streams-full-wav node test/audio-register-compare.mjs track0
+python tools/audio/capture.py --wav --targets sfx,mix0,mix1,mix2,mix3,toggle1,toggle3,effects1,effects3 --out captures/audio/streams-mix
+UTOPIA_AUDIO_MIX_DIR=captures/audio/streams-mix node test/audio-mix-compare.mjs [stream ...]
+node tools/audio/browser-output.mjs 40
+```
+
+- `sfx` plays all six effects without music (two also at half volume, two requests in one frame, five requests on four channels).
+  `mixN` plays them over track N. `toggleN` switches the music off and on, with and without a running effect, and reloads the track
+  during one. `effectsN` does the same with the effects switch. The requests call the original's own routines (`$11B4`, `$1062`,
+  `$10BC`, `$110A`) from outside; no game event triggered them.
+- `audio-mix-compare.mjs` runs the real `createMusic` / `createSfx` on a simulated AudioContext and compares effect starts exactly
+  and the sound of each Paula channel in 100 ms windows. It passes a channel with up to max(5, 3 %) different windows. That limit
+  was set after seeing the results; the counts are in the table.
+- Full songs: a 100 ms window below correlation 0.8 is looked at again in 20 ms pieces, each with its own lag. Windows that stay
+  different are sorted by what the original wrote to the registers before them.
+
+### Full songs
+
+| | track 0 | track 1 | track 2 | track 3 | boot tune |
+|---|---|---|---|---|---|
+| Ticks compared (all past the first wrap) | 8186 | 26174 | 18421 | 21916 | 21960 |
+| Triggers, volume, reload registers, LED: differing | 0 | 0 | 0 | 0 | 0 |
+| Period: differing ticks (all arpeggio, original 0) | 45 | 0 | 50 | 304 | 304 |
+| Median correlation per channel | 0.996-1.000 | 0.996-0.999 | 0.991-1.000 | 0.998-1.000 | 0.999-1.000 |
+| Windows below 0.8 / of | 30 / 5640 | 365 / 14193 | 185 / 10413 | 300 / 14525 | 327 / 14531 |
+| ... still different in 20 ms pieces | 4 | 283 | 43 | 150 | 143 |
+| ... notes behind them: period 0 / short DMA gap / unexplained | 1 / 0 / 0 | 0 / 100 / 8 windows | 12 / 10 / 0 | 108 / 0 / 0 | 104 / 2 / 0 |
+
+**New finding: this original loses notes, the remake does not (not changed).** The player switches a channel's DMA off, waits, and
+switches it on (`$1D12`, `$1B12`-`$1B22`). Paula looks at the DMA bit only between two words, so if the gap is shorter than one
+word of the old note (two samples: 2 * period clocks) the old sample can play on and the new note is never heard. The registers look
+the same either way.
+- VERIFIED in Copperline: gaps of 794 to 2675 colour clocks on the A1200 (measured on tracks 0 and 2), one word at period 856 is 1712. Example:
+  track 2, channel 3, 270.29 s; the old sample runs to its end and then the channel is silent.
+- Track 1 loses most: about 100 notes on channel 3 in one pass, a quarter of whose restarts (384 of 1445) have too short a gap. Its
+  registers are identical to the remake's in every tick.
+- After an arpeggio it is worse: a word begun at period 0 lasts 131072 clocks, so the following note is often lost too. The period 0
+  quirk therefore damages about 100 notes in track 3, not just the arpeggio ticks.
+- The wait is a CPU loop (301 x `dbra`), so its length depends on the processor. On a 7 MHz 68000 the loop alone takes about 1505
+  clocks by instruction timing, plus the code around it, which is about one word at the lowest note: such a machine should lose
+  practically none. HYPOTHESIS: calculated, not measured. The boot tune and track 3 (same module) lose different notes.
+- For these reasons the remake keeps playing every note. That is what the music data says and what a 7 MHz Amiga should do.
+
+The 8 unexplained windows are track 1, channel 1, 217 to 237 s. Three of them were examined: the starts of a very high note (period 143). The levels agree
+and the correlation is 0.99 again after 40 ms; a phase shift of 0.6 ms inside the attack is what lowers it.
+
+### Effects, and music with effects
+
+| | Result over the 9 streams |
+|---|---|
+| Effect starts: frame, channel, sample, length, period, volume | all equal; replaced and refused requests too |
+| Windows of 100 ms compared | 5630, of which 32 different (at most 6 on one channel); 62 more left out, see the last point |
+| Median correlation per channel | 0.954-1.000 |
+| Level original / remake | 0.633-0.654, effects and music alike |
+
+The different windows are isolated, at cuts and note edges. Most are stem offsets of a silent channel or the first tick after a
+resume, whose phase is right only to within one frame.
+
+Established from these captures, and fixed in `src/audio/`:
+1. **End of an effect during music.** The rest of the effect's sample plays on, first at the effect's own pitch, from the next tick at
+   the module's, then the module's loop follows. The remake cut the effect at its end.
+2. **Hand-back timing.** It is now scheduled on the audio clock. A blocked main thread no longer leaves a gap.
+3. **Music off and on.** Looped voices restart at their loop, one-shots stay silent until the next note. The remake used to continue
+   every voice where it was.
+4. **Effects off** silences the module's voices in the same way (DMACON `$F`). The remake left them running.
+5. **Effects played while the music is off** leave their registers behind, and one still running at the resume is taken over by the
+   module.
+
+Established and already right: **a channel whose effect ends while the music is off stays silent** after the resume, until a later
+effect on it ends under music. That is the original's behaviour (it writes DMACON `$820D`, without the bit).
+
+### Browser output
+
+`browser-output.mjs` records what reaches the AudioContext destination in headless Chrome while the main thread is blocked 47 % of
+the time, 40 s per track, four tracks at once, 48 kHz.
+- Music: all four tracks are bit-identical to the offline render (0 of 1,872,000 frames differ each). So no dropout, and pitch, tempo
+  and left/right balance are those of `ModPlayer`.
+- Effects: all six equal `renderEffect` to 1e-6 and start 8 to 20 ms after the call. Effect 1 over track 3 joins the module without a gap.
+- Output device: Chrome reported 0 underruns, also with three copies running at once. In one earlier run with the CPU at 100 %
+  it reported 50 on one of the pages, and the audio clock lost 0.7 s of 40 s. That is audible crackle and slowing on an overloaded
+  machine. A larger buffer (`latencyHint` 0.05 / 0.1) was tried: output latency rises from 58 ms to 138 / 236 ms. It is not used,
+  because every click would come later and no underrun occurred without overload.
+
+### Left as it is
+
+- The arpeggio and the stereo separation (owner decisions), and the lost notes above.
+- An effect on a channel whose module period is still 0 (track 0 channel 1 early on, track 1 channel 2) starts 167 to 350 ms late in
+  Copperline, from the second effect on: the same DMA-gap mechanism. Not reproduced; these 62 windows are left out of the comparison.
+- The last 260 bytes of the launch sample (effect 3) lie beyond the loaded Disk.1 region. The original plays what the RAM holds for
+  about 14 ms, the remake zeros.
+- About 0.9 s of silence while the original loads a track.
+- Effect frames are counted at 50 Hz instead of 49.92 (at most 3 ms on the longest effect).
+- Not covered: real hardware, a real sound device, browsers other than Chrome, the A1200's fixed output filter, the mixed stereo
+  signal against the original's, effects triggered by game events, the volume fade.
+- Nobody has listened to the result yet.

@@ -123,6 +123,40 @@ check("combat tables: turning towards the same direction keeps it", [0, 1, 2, 3,
 check("combat tables: crusher animation set", tables.crusherAnim.length === 8);
 check("dirToward matches the compass of $11B70", dirToward(5, 5, 5, 3) === 0 && dirToward(5, 5, 7, 5) === 2 && dirToward(5, 5, 5, 9) === 4 && dirToward(5, 5, 2, 5) === 6 && dirToward(5, 5, 5, 5) === -1);
 
+// ---- mines ($39B0-$39CC, $11ECA) ---------------------------------------------------------------------------------
+
+{
+  // Two mines between the walker and its target. At tech 1 each one costs 15 + 2 hit points at the cell centre.
+  const cross = (type, hp, explodeValue) => {
+    const env = fresh();
+    env.state.setByte(0x13116, 15);
+    env.state.setByte(0x14592, 1);
+    env.explodeResult.value = explodeValue;
+    const { x, y } = freeArea(env.world);
+    const mines = [x + 3, x + 4].map((c) => mapIndexOf(c, y + 5));
+    for (const m of mines) env.cells[m] = 0x0461;
+    for (let c = x; c < x + 9; c++) for (const r of [y + 4, y + 6]) env.cells[mapIndexOf(c, r)] |= BLOCKED; // keeps it on the row
+    const g = spawn(env, false, type, x + 1, y + 5, 2);
+    g.hp = hp;
+    g.mode = 1;
+    g.targetX = x + 8;
+    g.targetY = y + 5;
+    const kills = env.state.long(0x14298);
+    const alive = () => env.enemies.groundSlots.includes(g);
+    for (let i = 0; i < 2000 && alive() && g.mode === 1; i++) env.run(1);
+    return { env, g, mines, kills: env.state.long(0x14298) - kills, alive: alive() };
+  };
+  for (const type of [22, 23]) {
+    const strong = cross(type, 60);
+    check(`walker ${type} loses 17 hit points on each mine it crosses (tech 1)`, strong.alive && strong.g.hp === 60 - 34, `hp ${strong.g.hp}`);
+    const weak = cross(type, 17, true);
+    check(`walker ${type} with 17 hit points dies on the first mine; the mine stays`, !weak.alive && weak.kills === 1 && weak.env.explosions.length === 1 && weak.mines.every((m) => (weak.env.cells[m] & 0x3ff) === 0x61));
+  }
+  // $11EFC with A6 intact (in view, effect list full): the cell of the slot's +$16 pointer becomes rubble $9E.
+  const full = cross(22, 17, false);
+  check("a kill whose blast finds the effect list full turns the mine into rubble $9E", !full.alive && full.env.cells[full.mines[0]] === 0x9e && (full.env.cells[full.mines[1]] & 0x3ff) === 0x61, `$${full.env.cells[full.mines[0]].toString(16)}`);
+}
+
 // ---- spawning and own fire -------------------------------------------------------------------------------------
 
 {

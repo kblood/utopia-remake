@@ -386,7 +386,8 @@ export class Fleet {
       const stock = s.word(V.tanksStored) + s.word(V.tanksStoredB);
       let need = s16((SHIP_FUEL_CAP[ship.cls] - ship.fuel) & 0xffff);
       if (need === 0) continue;
-      if (stock < need) {
+      const short = stock < need;
+      if (short) {
         need = stock;
         if (!this.fuelWarned) {
           this.fuelWarned = true;
@@ -395,6 +396,7 @@ export class Fleet {
       }
       ship.fuel = (ship.fuel + need) & 0xffff;
       this.withdrawFuel(need);
+      if (short) return; // $484E: after a short stock (0 included) the routine ends; no later ship is refuelled this week
     }
   }
 

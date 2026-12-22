@@ -29,17 +29,9 @@ const PORTRAIT_BYTES = 8 * 64 * 5;
 
 type ReportLine = number[];
 
-function replaceAt(bytes: number[], offset: number, replacement: number[]): number[] {
-  if (offset < 0 || offset > bytes.length) return bytes;
-  return [...bytes.slice(0, offset), ...replacement, ...bytes.slice(offset + replacement.length)];
-}
-
 function reportGameString(state: GameState, strings: ScreenContext["strings"], index: number): number[] {
-  const bytes = strings.get(index);
-  const at = strings.placeholder(index);
-  if (at < 0) return bytes;
-  if (index === 0x154) return replaceAt(bytes, at, [state.byte(0x141b0), state.byte(0x141b1)]);
-  if (index === 0x155 || index === 0x15e) return replaceAt(bytes, at, [state.byte(0x13467) + 0x30]);
+  if (index === 0x154) return strings.patched(index, [state.byte(0x141b0), state.byte(0x141b1)]);
+  if (index === 0x155 || index === 0x15e) return strings.patched(index, [(state.byte(0x13467) + 0x30) & 0xff]); // $E67C
   if (index >= 0x161 && index <= 0x164) {
     const replacement: number[] = [];
     for (let address = 0x13456; address < 0x13534; address++) {
@@ -47,9 +39,9 @@ function reportGameString(state: GameState, strings: ScreenContext["strings"], i
       if (ch === 0) break;
       replacement.push(ch);
     }
-    return replaceAt(bytes, at, replacement);
+    return strings.patched(index, replacement); // $E6AC
   }
-  return bytes;
+  return strings.get(index);
 }
 
 function reportText(table: Uint8Array, index: number): number[] {

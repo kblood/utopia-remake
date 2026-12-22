@@ -253,6 +253,66 @@ check("simulation still runs", Number.isFinite(s.long(A.money)));
     check("2x2 site cancel: every footprint cell becomes $38 (not $38..$3B)", cells(cx, cy).every((c) => c === 0x38), `${cells(cx, cy)}`);
   }
   {
+    // $72C0 never finds a $32 cell ($732E), so $7382 goes to $753C, which matches a 2x2 site through any of its four cells. $753C has no
+    // $142C2 budget: the record sits beyond the count here.
+    const said = [];
+    const b3 = new Builder(w2, readFlagTable(disk1), readWeights(disk1), (m) => said.push(m));
+    const cx = 34, cy = 34;
+    const at = 900 * 8;
+    for (const [dx, dy] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
+      w2.objects.set([0, 0x32, tile >> 8, tile & 0xff, cx, cy, 9, 0], at);
+      const count = st.word(0x142c2);
+      const workers = st.byte(row + 4);
+      st.setLong(0x1432a, workers);
+      const free = st.long(0x13136);
+      b3.construction.markSite(0x32, cx, cy, 4);
+      st.setWord(0x142c4, 1);
+      st.setWord(0x142c2, 1);
+      const ok = b3.demolish(cx + dx, cy + dy);
+      check(`2x2 site cancel through cell +${dx},+${dy}: site gone, workers back, all cells $38, no message`,
+        ok === true && w2.objects[at + 1] === 0 && st.word(0x142c4) === 0 && st.long(0x1432a) === 0 && st.long(0x13136) === free + workers && cells(cx, cy).every((c) => c === 0x38) && said.length === 0);
+      st.setWord(0x142c2, count);
+    }
+    // A 1x1 site is matched at its own cell only.
+    w2.objects.set([0, 0x32, 0, 0x04, cx, cy, 9, 0], at);
+    b3.construction.markSite(0x32, cx, cy, 4);
+    check("a 1x1 site record does not cover the next cell", b3.demolish(cx + 1, cy) === false && said.join() === "88");
+    w2.objects.fill(0, at, at + 8);
+    b3.construction.markSite(0x38, cx, cy, 4);
+  }
+  {
+    // $6F22 with the Space Moss Converter ($142B2 = $3C): only an origin on tiles $94-$9B is accepted, blocked or not.
+    const said = [];
+    const b4 = new Builder(w2, readFlagTable(disk1), readWeights(disk1), (m) => said.push(m));
+    const at = 44 * 100 + 44;
+    const occupancy = (id, flags, selected = 0x3c) => {
+      w2.cells[at] = id | flags;
+      return b4.occupancy(selected, 44, 44, 1);
+    };
+    check("moss test: free ordinary ground (ids $93, $9C, $A0) gives -$8C", [0x93, 0x9c, 0xa0].every((id) => occupancy(id, 0) === -0x8c));
+    check("moss test: free moss $94..$9B is accepted", [0x94, 0x9b].every((id) => occupancy(id, 0) === 0));
+    check("moss test: blocked moss is accepted, other blocked ground is not", occupancy(0x94, 0x1000) === 0 && occupancy(0xa0, 0x1000) === -1);
+    check("moss test: other selections only look at the blocking flags", occupancy(0xa0, 0, 4) === 0 && occupancy(0x94, 0x1000, 4) === -1);
+    // The whole placement on free land next to a base building: refused with string $8C.
+    w2.cells[43 * 100 + 44] = 1;
+    w2.cells[at] = 0xa0;
+    check("the converter on ordinary land is refused with message $8C", b4.place({ tile: 0x3c, type: 0 }, 44, 44) === false && said.join() === String(0x8c));
+    // An Explorer's launchpad ($7736) runs the same test, which reads the player's selection.
+    said.length = 0;
+    const ground = () => { for (const [dx, dy] of [[0, 0], [1, 0], [0, 1], [1, 1]]) w2.cells[(50 + dy) * 100 + 50 + dx] = 0xa0; };
+    ground();
+    st.setLong(0x135ba, 500000);
+    b4.pickedTile = () => 0x3c;
+    check("Explorer pad with the converter selected: free ground refused with $E9", b4.placeLaunchpad(50, 50) === false && said.join() === String(0xe9));
+    w2.cells[50 * 100 + 50] = 0x94 | 0x1000;
+    check("Explorer pad with the converter selected: a moss origin is accepted although it is blocked", b4.placeLaunchpad(50, 50) === true);
+    b4.demolish(51, 51);
+    ground();
+    b4.pickedTile = () => 0;
+    check("Explorer pad without a selection: free ground is accepted", b4.placeLaunchpad(50, 50) === true);
+    b4.demolish(50, 50);
+  }
+  {
     // Command Centre redraw ($7342): online tiles $4C..$4F through $6A8C, four distinct ids (unchanged by this slice).
     const slot = freeSlot();
     w2.objects[slot] = 0x00;

@@ -118,12 +118,21 @@ async function runGame(
   canvas.addEventListener("contextmenu", (e) => e.preventDefault());
   // Tracked on the window so the pointer leaves the canvas at its edge rather than freezing.
   window.addEventListener("mousemove", (e) => {
-    const point = mapClientToScreen(e.clientX, e.clientY, canvas.getBoundingClientRect());
+    // The content box only: the CSS border is not part of the picture.
+    const box = canvas.getBoundingClientRect();
+    const point = mapClientToScreen(e.clientX, e.clientY, {
+      left: box.left + canvas.clientLeft,
+      top: box.top + canvas.clientTop,
+      width: canvas.clientWidth,
+      height: canvas.clientHeight,
+    });
     state.setPointer(point.x, point.y);
   });
 
   // The game draws its own pointer, so the browser cursor is hidden over the canvas while the game runs.
   canvas.style.cursor = "none";
+  // In a short window, shrink so the whole 320 x 200 picture (and its message line) stays on screen; never below 320 wide.
+  canvas.style.width = "min(100%, 960px, max(320px, calc((100vh - 34px) * 1.6)))";
   const clock = new FrameClock(performance.now());
   let stopped = false;
   const stop = (err: unknown): void => {

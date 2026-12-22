@@ -270,7 +270,7 @@ Destroy `$46CC`: type count--, `$14294`++, morale -100 (not type 17), ship count
 `$ACE2` daily fuel: mode 1 burns 1, modes 2/3 burn 2; fuel <= 0 destroys with message `$40`; type 15 is skipped; a missile (type 17, `MissileRecord`, no fuel) is handed to the `EnemySystem` hook (target refresh / destruction, ship-control.md 5d); `createShip(17)` is refused, `Fleet.createMissile` makes the record.
 `$4798` weekly refuel: landed (mode 0), class != 4 ships on pad tiles `$48..$4B` with a fuel tank tile `$3F/$40` within x-7..x+6, y-7..y+6 are filled
 to `$4A98` = 400,600,600,1200,`$FFFF`,400 from the tanks (`$13310` + `$13322`); too little stock = all of it and message `$EE` once a month
-(flag cleared in the monthly code). `$A5A6` withdrawal has the same flat 800/1200 split as `$A51A`. `$12510` weekly repair: ships and ground units
+(flag cleared in the monthly code), and the routine ends there (`$484E`, STATIC 2026-12-22): no later ship is refuelled that week, also when the stock was 0 (test `test/aliens.mjs`). `$A5A6` withdrawal has the same flat 800/1200 split as `$A51A`. `$12510` weekly repair: ships and ground units
 heal tech/2 hit points up to the type maximum (ground units through `SimOptions.repairUnits(amount)`).
 
 ## Alien events and intelligence (`src/game/sim-aliens.ts`, `Sim.aliens`)

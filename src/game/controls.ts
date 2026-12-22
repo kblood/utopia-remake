@@ -120,6 +120,7 @@ export class Controls {
     // Decoded tile images (index = tile id - 1) for the build menu artwork; without them the panel has no pictures.
     private readonly tiles: readonly Tile[] = [],
   ) {
+    builder.pickedTile = () => this.selection?.tile ?? 0; // `$142B2`, read by `$6F22`
     builder.onBuildCancelled = (leave) => {
       this.selection = null;
       // Both money refusals post `$25` before this callback: placing (`leave` true, build.ts `place`) and clearing ground (`$6D2C`,

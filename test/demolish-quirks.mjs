@@ -156,6 +156,48 @@ function place(world, state, tile, x, y) {
   check("warehouse, stock -5: weight -= mulu.w(0xFFFB, 100), giving -6543100", state.signedLong(WEIGHT) === -6543100, `weight ${state.signedLong(WEIGHT)}`);
 }
 
+// ---- job allocation after a workplace ($74E2-$74F8, list $77B2) -----------------------------------------------------------
+{
+  const { JOB_POOL_TYPES } = await import("../dist/game/sim-tables.js");
+  const REQUIRED = 0x143c6, ASSIGNED = 0x143ea, CAP = 0x14500, FREE = 0x13136, EMPLOYED = 0x1313a, SCIENTISTS = 0x13142;
+  // Pool 7 (type 1) loses its only building with 10 staff; pool 0 (type 14) has one building with 4 of 10 staff.
+  const staged = (tile) => {
+    const env = fresh();
+    const { state, world } = env;
+    JOB_POOL_TYPES.forEach((type) => state.setWord(world.typeAddress(type) + T.total, 0));
+    for (let i = 0; i < 3; i++) state.setWord(world.typeAddress(i) + T.tile, 0);
+    const lab = world.typeAddress(1);
+    state.setWord(lab + T.tile, tile);
+    state.setByte(lab + 1, 1);
+    state.setWord(lab + T.total, 1);
+    state.setWord(world.typeAddress(14) + T.total, 1);
+    place(world, state, tile, 10, 10);
+    world.objects[3] = 1; // online: $74BC lowers the total
+    state.setLong(FREE, 90);
+    state.setLong(ASSIGNED + 28, 10);
+    state.setLong(REQUIRED + 28, 10);
+    state.setLong(ASSIGNED, 4);
+    state.setLong(CAP, 10);
+    state.setLong(EMPLOYED, 14);
+    state.setLong(SCIENTISTS, 10);
+    return env;
+  };
+  for (const tile of [0x3d, 0x3e, 0x60, 0x36, 0x45, 0x46, 0x0e, 0x04, 0x43]) {
+    const { state, builder } = staged(tile);
+    const ok = builder.demolish(10, 10);
+    check(
+      `workplace $${tile.toString(16)}: its staff fills the vacancies elsewhere, the rest is free at once`,
+      ok && state.long(ASSIGNED + 28) === 0 && state.long(REQUIRED + 28) === 0 && state.long(ASSIGNED) === 10 && state.long(FREE) === 94 && state.long(EMPLOYED) === 10 && state.long(SCIENTISTS) === 0,
+      `free ${state.long(FREE)} employed ${state.long(EMPLOYED)}`,
+    );
+  }
+  {
+    const { state, builder } = staged(TILE_OTHER);
+    const ok = builder.demolish(10, 10);
+    check("a building outside the list $77B2 does not run the allocation", ok && state.long(ASSIGNED + 28) === 10 && state.long(FREE) === 90 && state.long(EMPLOYED) === 14);
+  }
+}
+
 // Cleared ground ($61) is not a building: no sports or warehouse effect, and the refusal path is unchanged.
 {
   const { state, world, builder, said } = fresh();

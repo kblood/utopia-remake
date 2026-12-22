@@ -1,14 +1,19 @@
 // The module mixer on the audio thread: an AudioWorkletProcessor around the same ModPlayer the tests render. Loaded by
 // webaudio.ts with `audioWorklet.addModule`; the main thread only sends commands and gets clock ticks and filter changes back.
 
-import { CHANNELS, ModPlayer, type ModSong } from "./modplayer.js";
+import { CHANNELS, ModPlayer, type EffectTail, type ModSong } from "./modplayer.js";
 
 export type WorkletCommand =
   /** Build a player for `song`, at its start. */
   | { type: "load"; id: number; song: ModSong; muted: boolean[] }
   /** Render the loaded player, or silence. The player keeps its position while it does not run. */
   | { type: "run"; running: boolean }
-  | { type: "mute"; channel: number; muted: boolean }
+  | { type: "mute"; channel: number; muted: boolean; tail?: EffectTail | null }
+  /** `ModPlayer.scheduleHandBack` at an AudioContext time. */
+  | { type: "handBack"; channel: number; time: number; tail: EffectTail }
+  | { type: "adopt"; channel: number; tail: EffectTail }
+  | { type: "effectRegisters"; channel: number; data: Int8Array }
+  | { type: "dmaOff" }
   | { type: "close" };
 
 export type WorkletEvent =
@@ -47,7 +52,11 @@ class ModPlayerProcessor extends AudioWorkletProcessor {
       this.player = new ModPlayer(c.song, { sampleRate, paulaFilter: "none", onPaulaFilterChange });
       for (let ch = 0; ch < CHANNELS; ch++) this.player.setChannelMuted(ch, c.muted[ch]);
     } else if (c.type === "run") this.running = c.running;
-    else if (c.type === "mute") this.player?.setChannelMuted(c.channel, c.muted);
+    else if (c.type === "mute") this.player?.setChannelMuted(c.channel, c.muted, c.tail);
+    else if (c.type === "handBack") this.player?.scheduleHandBack(c.channel, (c.time - currentTime) * sampleRate, c.tail);
+    else if (c.type === "adopt") this.player?.adoptEffect(c.channel, c.tail);
+    else if (c.type === "effectRegisters") this.player?.loadEffectRegisters(c.channel, c.data);
+    else if (c.type === "dmaOff") this.player?.dmaOff();
     else this.open = false;
   }
 

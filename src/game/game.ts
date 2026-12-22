@@ -432,23 +432,35 @@ export class Game {
     // The descriptor table is not rebuilt by a scenario, tutorial, load or Disk.4 start (`$866E`/`$875C` do not touch `$1612E`), so the
     // exchange parity of the session being replaced carries over; a load then takes the saved value (restoreSession).
     scene.sim.carryTableState(this.map?.sim ?? null);
-    // A new game started from the game-over tail (a restart, `$157B4` return) continues the generator of the game it ends. The
-    // original's seed `$2EA0` is one cell that only `$2DCC` writes (`$2DA0`, its only initialiser, has no caller in the image;
-    // sim-port.md), so a new scenario does not reseed it. Without this every restart began the default seed again and drew the
-    // same first value, so a scenario's restart marker never changed. Loads (`freshStart` false) keep the saved generator state.
-    // The game-over map is still the current map while the tail's menu is open, so its state is the one carried.
-    // The hardware approximation (TOD and beam-position streams, sim-hardware.ts) is continuous hardware in the original, so a
-    // restart must not replay the first game's values either: it is carried the same way. A generator injected through
-    // `freshStartInputs` is an explicit harness input and is left as injected.
-    const ended = this.diskMenuFromTail && freshStart ? this.map?.sim ?? null : null;
+    if (freshStart) this.carrySessionCells(scene);
+    return scene;
+  }
+
+  /**
+   * Memory cells that a new scenario or tutorial does not reset in the original, whichever disk menu it was started from (map icon
+   * or game-over tail). Loads keep their saved values and do not come here. In the first game of a session there is nothing to carry.
+   * - The random seed `$2EA0`: only `$2DCC` writes it (`$2DA0`, its only initialiser, has no caller in the image; sim-port.md).
+   * - The hardware approximation (TOD and beam position, sim-hardware.ts): continuous hardware in the original.
+   * - The spawner's queue cursor `$12A94`: only `$1190C` writes it.
+   * - The weapon bytes `$145A3`-`$145A9`: written by the tech step (`$ABE2`, `$ABFC`) and by a load, not by the reset `$866E`. So a
+   *   new game keeps the last game's weapon damage until its own first tech step: an original quirk, kept.
+   * The old map is still the current map while the menu is open, so its state is the one carried. A held load has already
+   * replaced the weapon bytes. A generator injected through `freshStartInputs` is an explicit harness input and stays as injected.
+   */
+  private carrySessionCells(scene: MapScene): void {
+    const ended = this.map?.sim ?? null;
+    const memory = this.heldScene?.map.sim ?? ended;
+    if (memory !== null) {
+      for (let a = 0x145a3; a <= 0x145a9; a++) scene.sim.state.setByte(a, memory.state.byte(a));
+    }
     if (ended !== null) {
       const injected = this.freshStartInputs.simulation;
       const rng = injected?.rng === undefined ? ended.rngState : null; // null: a custom generator cannot be carried
       if (rng !== null) scene.sim.restoreRngState(rng);
       const hardware = injected?.hardware === undefined ? ended.hardwareState : null;
       if (hardware !== null) scene.sim.restoreHardwareState(hardware);
+      scene.sim.aliens.restoreSpawner(scene.sim.aliens.spawner.groupIndex, ended.aliens.spawner.cursor);
     }
-    return scene;
   }
 
   /**
@@ -535,7 +547,7 @@ export class Game {
    */
   private enterHeldScene(): void {
     const held = this.heldScene!;
-    held.map.sim.leaveDiskMenu(); // `$802C`: the exit of the disk menu; a scenario or tutorial reset has `$144BB` 0 (`$866E`, nothing), while a native load or a Disk.4 continuation keeps its saved count (the `$875C` reset model does not touch it)
+    held.map.leaveDiskMenu(); // `$802C`: the exit of the disk menu; a scenario or tutorial reset has `$144BB` 0 (`$866E`, nothing), while a native load or a Disk.4 continuation keeps its saved count (the `$875C` reset model does not touch it)
     // The scenario pick (`$88F0`) and the load (`$8828`) return into the same loop and leave through the same `$802C` `rts`, so the
     // first map pass after EXIT is the same for both. A scenario is armed when it is built (`freshScenario`); a restored load is not,
     // because a save stores no pending pass. Arm the held load here so its EXIT runs that pass too (static trace, game-proper.md).
@@ -718,7 +730,7 @@ export class Game {
    */
   private startTutorial(): void {
     const scene = this.tutorialScene();
-    scene.sim.leaveDiskMenu(); // `$812E` `bra $802C`: the reset has cleared `$144BB`, so this changes nothing
+    scene.leaveDiskMenu(); // `$812E` `bra $802C`: the reset has cleared `$144BB`, so of this only the log clear (`$80AE`) has an effect
     this.enterScene(0, scene);
   }
 
@@ -1474,7 +1486,7 @@ export class Game {
       this.openDiskMenu();
       return;
     }
-    this.map.sim.leaveDiskMenu(); // `$802C`: the exit of the disk menu, before the map returns
+    this.map.leaveDiskMenu(); // `$802C`: the exit of the disk menu, before the map returns
     this.diskMenuFromTail = false;
     this.stage = "map";
   }

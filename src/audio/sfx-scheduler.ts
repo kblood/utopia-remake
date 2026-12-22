@@ -4,7 +4,8 @@
 //
 // Source: static trace of the Disk.1 game image, notes/formats/sfx.md "Channel ownership, interruption and cancellation"
 // (request `$11B4`, vertical-blank starter and timers `$1264`, music switch `$1062`, effects switch `$10BC`, track loader
-// `$110A`, player commands 7/8 `$176E`/`$1794`). Static evidence only; no emulator or audio capture was compared.
+// `$110A`, player commands 7/8 `$176E`/`$1794`). Effect starts (frame, channel, sample, period, volume) were compared with the running
+// original in Copperline, with and without music and across both switches: test/audio-mix-compare.mjs.
 //
 // State, as in the original:
 //   queue[ch]  `$1520 + 4 * ch`  one pending (not yet started) entry per channel

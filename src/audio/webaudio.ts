@@ -5,7 +5,7 @@
 // The AudioContext is created lazily; browsers only let it run after a user gesture, so call
 // `resume()` (or Music.play) from a click/key handler.
 
-import type { ModPlayer } from "./modplayer.js";
+import type { EffectTail, ModPlayer } from "./modplayer.js";
 import type { WorkletCommand, WorkletEvent } from "./player-worklet.js";
 
 type AudioContextCtor = typeof AudioContext;
@@ -77,6 +77,8 @@ export class WebAudioSink {
   private gain: GainNode | null = null;
   private player: ModPlayer | null = null;
   private blockListener: ((audioTime: number) => void) | null = null;
+  /** ScriptProcessor fallback: AudioContext time of the next frame the player renders. */
+  private renderTime = 0;
 
   /** True when this environment has WebAudio at all (false in Node tests). */
   static get supported(): boolean {
@@ -143,14 +145,15 @@ export class WebAudioSink {
     node.onaudioprocess = (event) => {
       // audio timeline tick: runs before the block is rendered, also while no player is attached (silence); a listener may
       // detach or replace the player (a fade that has finished stops the music here)
-      if (this.blockListener) {
-        const t = event.playbackTime;
-        this.blockListener(typeof t === "number" && t > 0 ? t : ctx.currentTime);
-      }
+      const reported = event.playbackTime;
+      const time = typeof reported === "number" && reported > 0 ? reported : ctx.currentTime;
+      this.renderTime = time;
+      this.blockListener?.(time);
       const out = event.outputBuffer;
       const l = out.getChannelData(0);
       const r = out.getChannelData(1);
       const player = this.player;
+      this.renderTime = time + l.length / ctx.sampleRate;
       if (!player) {
         l.fill(0);
         r.fill(0);
@@ -186,9 +189,28 @@ export class WebAudioSink {
     this.syncWorklet();
   }
 
-  /** Mirror a mute into the worklet's copy of the player (the caller has set it on the player itself). */
-  setChannelMuted(channel: number, muted: boolean): void {
-    this.post({ type: "mute", channel, muted });
+  // Mirrors of ModPlayer calls into the worklet's copy of the player (the caller has made them on the player itself).
+
+  setChannelMuted(channel: number, muted: boolean, tail?: EffectTail | null): void {
+    this.post(tail === undefined ? { type: "mute", channel, muted } : { type: "mute", channel, muted, tail });
+  }
+
+  /** Give a taken voice back at an AudioContext time (sample accurate, no main-thread delay in between). */
+  scheduleHandBack(channel: number, time: number, tail: EffectTail): void {
+    if (this.worklet) this.post({ type: "handBack", channel, time, tail });
+    else if (this.node && this.ctx) this.player?.scheduleHandBack(channel, (time - this.renderTime) * this.ctx.sampleRate, tail);
+  }
+
+  adoptEffect(channel: number, tail: EffectTail): void {
+    this.post({ type: "adopt", channel, tail });
+  }
+
+  loadEffectRegisters(channel: number, data: Int8Array): void {
+    this.post({ type: "effectRegisters", channel, data });
+  }
+
+  dmaOff(): void {
+    this.post({ type: "dmaOff" });
   }
 
   /** Resume a suspended context (needs a user gesture the first time). */

@@ -7,10 +7,11 @@ import { A, PERIOD, type GameState } from "./state.js";
 import { Fleet, type EffectKind } from "./sim-ships.js";
 import { Aliens, type EnemySpawn } from "./sim-aliens.js";
 import { Alerts, LIGHT } from "./sim-alerts.js";
+import { allocateJobs } from "./jobs.js";
 import { OBJECT_SLOTS, T, type World } from "./world.js";
 import { createRng, divsQ, divuQ, divuReg, mulu, muls, s16, s8, type Rng, type SeededRng } from "./sim-math.js";
 import { createHardware, isSeededHardware, type HardwareSource, type HardwareState } from "./sim-hardware.js";
-import { GOOD_WEIGHT, JOB_POOL_TYPES, POWER_TYPES, RESEARCH_BITS, RESEARCH_INDEX, RESEARCH_SCALE, RESEARCH_THRESHOLD, STARVATION_LEVEL, TAX_MORALE, TAX_QOL } from "./sim-tables.js";
+import { GOOD_WEIGHT, POWER_TYPES, RESEARCH_BITS, RESEARCH_INDEX, RESEARCH_SCALE, RESEARCH_THRESHOLD, STARVATION_LEVEL, TAX_MORALE, TAX_QOL } from "./sim-tables.js";
 
 // Variable-block addresses used by the simulation (game-state.md section 3).
 const V = {
@@ -913,9 +914,8 @@ export class Sim {
     const sci = s.long(V.scientists);
     if (s8(sci) <= 0xf) return;
     const count = Math.max(sci >> 2, 5);
-    this.msg(0xe5);
     const fine = divuReg(s.long(V.money), this.roll(8) + 2) & 0xfffe;
-    this.msg(0xe6);
+    // $E5 / $E6 are looked up and patched only for the dialog ($111CC, $1121A): no $551A or $5A8C call here (offer.ts draws them).
     this.ask({ what: "scientists", count, price: fine }, (accepted) => {
       if (!accepted) {
         s.setLong(V.money, s.long(V.money) - fine);
@@ -1418,49 +1418,9 @@ export class Sim {
     this.allocateJobs(d0);
   }
 
-  // $9F4A: d0 = colonists available for filling jobs. Staff above the requirement is
-  // released, shortages are filled proportionally; the remainder goes back to the free pool.
-  // The per-pool caps $14500[] are the player's staffing choices (0 by default).
+  // $9F4A, see jobs.ts (also run by the demolition of a workplace, build.ts).
   private allocateJobs(avail: number): void {
-    const s = this.s;
-    let d0 = avail | 0;
-    let totalShort = 0;
-    for (let i = 0; i < MAX_POOL; i++) {
-      const required = mulu(this.tCount(JOB_POOL_TYPES[i]), i === 6 ? 20 : 10);
-      s.setLong(V.jobRequired + 4 * i, required);
-      let short = 0;
-      const assigned = s.long(V.jobAssigned + 4 * i);
-      const excess = (assigned - required) | 0;
-      if (excess >= 0) {
-        d0 = (d0 + excess) | 0;
-        s.setLong(V.jobAssigned + 4 * i, required);
-      } else {
-        const cap = s.long(V.jobCap + 4 * i);
-        short = ((cap - required) | 0) >= 0 ? required : cap;
-        short = (short - assigned) | 0;
-      }
-      s.setLong(V.jobShortage + 4 * i, short);
-      totalShort = (totalShort + short) | 0;
-    }
-    if (totalShort !== 0) {
-      const pool = d0;
-      for (let i = 0; i < MAX_POOL; i++) {
-        const short = s.long(V.jobShortage + 4 * i) | 0;
-        if (short === 0) continue;
-        let share = divuQ(mulu(short, pool), totalShort);
-        if (share > short) share = short;
-        s.setLong(V.jobAssigned + 4 * i, s.long(V.jobAssigned + 4 * i) + share);
-        s.setLong(V.jobShortage + 4 * i, short - share);
-        d0 -= share;
-      }
-    }
-    s.setLong(V.freeColonists, s.long(V.freeColonists) + d0);
-    s.setLong(V.medics, s.long(V.jobAssigned + 4 * 6));
-    s.setLong(V.scientists, s.long(V.jobAssigned + 4 * 7));
-    s.setLong(V.security, s.long(V.jobAssigned + 4 * 8));
-    let employed = 0;
-    for (let i = 0; i < MAX_POOL; i++) employed += s.long(V.jobAssigned + 4 * i);
-    s.setLong(V.employed, employed >>> 0);
+    allocateJobs(this.world, avail);
   }
 
   // $A270: monthly morale drift.

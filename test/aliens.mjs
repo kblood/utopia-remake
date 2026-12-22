@@ -154,6 +154,29 @@ function addRecord(world, tile, x, y, byte3 = 0xff) {
   check("no tank within 7 cells: no refuelling", ship.fuel === 0);
 }
 
+// The short-stock path ends the routine ($484E), so a later ship gets nothing, although $A5A6 leaves the second kind's stock ($13322).
+{
+  const { state, world, sim } = fresh();
+  const ships = [40, 45].map((x) => {
+    const ship = sim.fleet.createShip(14, x, 40);
+    ship.mode = 0;
+    ship.fuel = 0;
+    world.cells[40 * W + x] = (world.cells[40 * W + x] & ~0x3ff) | 0x48;
+    return ship;
+  });
+  world.cells[38 * W + 42] = (world.cells[38 * W + 42] & ~0x3ff) | 0x3f;
+  state.setWord(0x1330e, 1);
+  state.setWord(0x13320, 1);
+  state.setWord(0x13310, 300);
+  state.setWord(0x13322, 200);
+  state.setLong(0x14342, 500);
+  sim.fleet.weeklyRefuel();
+  check("refuel stops at the first ship the stock cannot fill", ships[0].fuel === 500 && ships[1].fuel === 0 && state.word(0x13322) === 200 && state.long(0x14376) === 500 && state.long(0x14342) === 0,
+    `fuel ${ships.map((s) => s.fuel)} second tank ${state.word(0x13322)}`);
+  sim.fleet.weeklyRefuel();
+  check("the stale stock of the second kind is used the next week (original behaviour)", ships[0].fuel === 700 && ships[1].fuel === 0);
+}
+
 // ---- event 15: fuel beaming ($114AC) ---------------------------------------------------------------------
 {
   const { state, sim } = fresh();
