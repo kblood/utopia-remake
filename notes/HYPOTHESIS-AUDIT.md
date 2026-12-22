@@ -167,6 +167,7 @@ Class B (needs a capture or other hardware/memory maps):
 
 Class N (not an open claim about the original):
 
+- `REVIEW-FABLE.md:128,160,162` remarks about the audit and process in a review, not claims about the game.
 - `REVIEW-PLAN.md:27,29` summaries of this audit; `formats/music.md:20` provenance sentence; `formats/music.md:26` heading qualifier.
 
 ## Added 2026-12-22

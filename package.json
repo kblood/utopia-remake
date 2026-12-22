@@ -3,7 +3,7 @@
   "version": "0.0.1",
   "private": true,
   "type": "module",
-  "description": "Clean-room browser recreation of Utopia, based on behavioural analysis",
+  "description": "Browser recreation of Utopia, ported from analysis of the original program; bring your own game files",
   "scripts": {
     "build": "tsc",
     "start": "npm run build && node tools/serve.mjs",

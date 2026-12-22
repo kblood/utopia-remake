@@ -96,12 +96,12 @@ async function runGame(
     // Taken from the physical key, so the keypad also types digits with NumLock off (the Amiga has no NumLock).
     const keypadDigit = /^Numpad[0-9]$/.test(e.code);
     const keypadEnter = e.code === "NumpadEnter";
-    state.keyDown(e.key, keypadDigit ? keypadToken(e.code.slice(6)) : keypadEnter ? KEYPAD_ENTER_TOKEN : e.key);
+    state.keyDown(e.key, keypadDigit ? keypadToken(e.code.slice(6)) : keypadEnter ? KEYPAD_ENTER_TOKEN : e.key, e.timeStamp);
     if (/^F[1-6]$/.test(e.key) || e.key === " " || e.key === "Backspace" || e.key === "Tab") e.preventDefault();
   });
   // Releases share the batch, in order: the original's handler stores them in the same key cell (intro.ts `keyUpToken`).
   window.addEventListener("keyup", (e) => {
-    state.keyUp(e.key);
+    state.keyUp(e.key, e.timeStamp);
   });
   // Losing focus (alt-tab, a dialog) releases the buttons and held keys; otherwise they would stay down.
   window.addEventListener("blur", () => {

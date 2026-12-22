@@ -1,6 +1,6 @@
 # Analysenoter
 
-Denne mappe indeholder analyse af Utopia-spillet. Den bruges til clean-room-specifikationer, ikke til kopieret kode eller assets.
+Denne mappe indeholder analyse af Utopia-spillet. Den indeholder specifikationer og spor fra disassembly og emulator (ikke clean-room), ikke kopieret kode eller assets.
 
 Arkitektur og dataformat-arbejdsgang står i [ARCHITECTURE.md](ARCHITECTURE.md).
 

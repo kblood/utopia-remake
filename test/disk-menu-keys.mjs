@@ -353,5 +353,31 @@ function bootMenu() {
   check("4j: EXIT after the failed save dispatches P once", g.stage === "map" && map.sim.paused === true, `paused ${map.sim.paused}`);
 }
 
+// ---- 5. A stalled frame (main.ts): press and release arrive with no update between them, then the owed updates run in a burst --
+// The tap was held 120 ms, longer than a pass (80 ms), so the original's poll sees the press. The shell (InputState) keeps the
+// release that many updates behind, for every phase of the pass the tap can arrive in. A tap with no real duration is unchanged.
+{
+  const { InputState } = await import("../dist/browser/input-state.js");
+  const run = (phase, heldMs) => {
+    const g = newGame();
+    const map = g.map;
+    const state = new InputState();
+    state.setPointer(50, 50);
+    const update = () => {
+      g.update(state.input);
+      state.afterUpdate();
+    };
+    for (let i = 0; i < 8 + phase; i++) update();
+    state.keyDown("p", "p", 1000);
+    state.keyUp("p", 1000 + heldMs);
+    for (let i = 0; i < 10; i++) update();
+    return map.sim.paused;
+  };
+  const held = [0, 1, 2, 3].map((phase) => run(phase, 120));
+  check("5: a 120 ms tap delivered in one stalled batch still pauses, in every pass phase", held.every((p) => p === true), `paused ${held}`);
+  const instant = [0, 1, 2, 3].map((phase) => run(phase, 0));
+  check("5: a tap of no duration is still overwritten by its release (single key cell)", instant.every((p) => p === false), `paused ${instant}`);
+}
+
 console.log(failed === 0 ? "disk-menu-keys: all checks passed" : `disk-menu-keys: ${failed} check(s) FAILED`);
 process.exit(failed === 0 ? 0 : 1);

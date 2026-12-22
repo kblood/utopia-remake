@@ -14,7 +14,7 @@ Målet er at dekompilere og genskabe Amiga-spillet Utopia som en selvstændig, s
 | Lag | Ansvar | Kilde |
 |---|---|---|
 | `src/data/` (indlæsning, detektion, formater) | Genkendelse af spilversion ud fra filnavne og -størrelser (`detect.ts`, kun metadata; `disk.4` er valgfri), validering af de indlæste bytes (`profile-input.ts`), afgrænset WHDLoad-læsning og XPK/MASH-dekodning af `disk.4` (`xpk-mash.ts`), Disk.4-parsere (`disk4*.ts`), samt decodere for grafik, tekst, kort og scenarier (`picture.ts`, `gameimage.ts`, `sprites.ts`, `scenario.ts` m.fl.). OFS/FFS-montering er ikke implementeret. Ingen hashes af originalt indhold gemmes eller committes | Egen kode, baseret på observation |
-| `src/game/` | Spillogik, scener og menuer: kort, økonomi, AI-ture, tilstande, save (`sim*.ts`, `game.ts`, `save*.ts`, `screens/`), Disk.4-forberedelse (`disk4-load.ts`) | Clean-room-specifikation i `notes/` |
+| `src/game/` | Spillogik, scener og menuer: kort, økonomi, AI-ture, tilstande, save (`sim*.ts`, `game.ts`, `save*.ts`, `screens/`), Disk.4-forberedelse (`disk4-load.ts`) | Specifikation og spor i `notes/` |
 | `src/gfx/` | Skærm-, palet-, fade- og pointerhjælpere | Egen kode |
 | `src/audio/` | Afspilning af decodet musik og effekter (`music.ts`, `sfx.ts`, `sfx-scheduler.ts`, `webaudio.ts`) | Egen kode |
 | `src/startup.ts`, `src/main.ts` | Start fra brugerens mappe; `main.ts` opretter Canvas 2D-konteksten | Egen kode |
