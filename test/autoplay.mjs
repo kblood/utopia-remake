@@ -1,7 +1,7 @@
 // Automatic player: plays each of the ten scenarios through the real Game (src/game/game.ts) for many game years.
 //
 // Every game update goes through Game.update (the real draw included), so the late-game screens are rendered on every frame. Input is
-// the UI's: announcements are dismissed and Earth offers answered by clicks on the same rectangles the playthrough uses. The planning
+// the UI's: announcements and the log-full dialog are dismissed and Earth offers answered by clicks on the same rectangles the playthrough uses. The planning
 // uses the calls the UI makes, not memory pokes: Builder.place / demolish (the map's Controls builder, the same object the click path
 // calls), Sim.setNextTax / setJobCap / setRetainPercent and the screens' own helpers (staff.ts setStaffLevel, trade.ts addToGrant,
 // intel.ts fundIntelligence), marker pins (ObjectLayer.toggleMarker), unit orders (orders.ts orderGroup), ship orders
@@ -129,6 +129,7 @@ const NORMAL_COLUMNS = [
   ["pools full (g/a/fx/m)", (r) => `${r.poolFull.ground}/${r.poolFull.air}/${r.poolFull.effects}/${r.poolFull.missiles}`],
   ["money top-ups", (r) => r.moneyTopUps],
   ["neg goods writes", (r) => r.negativeGoodsWrites],
+  ["log-full", (r) => r.logFullDialogs],
 ];
 
 const KEEP_COLUMNS = [
@@ -160,6 +161,7 @@ const KEEP_COLUMNS = [
   ["offers acc/ref", (r) => `${r.events.offersAccepted}/${r.events.offersRefused}`],
   ["alien def", (r) => (r.alienDefeat ? "yes" : "no")],
   ["neg goods", (r) => r.negativeGoodsWrites],
+  ["log-full", (r) => r.logFullDialogs],
 ];
 
 function table(results, columns) {
@@ -258,7 +260,7 @@ async function runAutoplay(spec) {
   const counters = {
     buildings: 0, demolished: 0, unitsBuilt: 0, shipsBuilt: 0, missilesBuilt: 0, waveSpawns: 0, injected: 0, injectRefused: 0,
     combatCalls: 0, kills: 0, losses: 0, alienDefeat: false, colonyFall: false, saves: 0, loads: 0, moneyTopUps: 0,
-    missilesLaunched: 0, shipOrders: 0, tankOrders: 0, pinsSet: 0, offers: 0, announcements: 0, bombs: 0,
+    missilesLaunched: 0, shipOrders: 0, tankOrders: 0, pinsSet: 0, offers: 0, announcements: 0, logFullDialogs: 0, bombs: 0,
     buildingsByTile: {}, peakBuildings: 0, goodsMinSigned: 0, negativeGoodsWrites: 0, negativeGoodsSamples: 0,
     bombings: 0, tanksToFront: 0,
   };
@@ -316,6 +318,13 @@ async function runAutoplay(spec) {
     update({ leftButton: false, pointerX: 279, pointerY: 146 });
     counters.announcements++;
   }
+  // The log-full dialog ($C4EC, log-full.ts): a left press on the exit icon (command button 9, the same rectangle) and its release.
+  function dismissLogFull() {
+    update({ leftButton: false, pointerX: 279, pointerY: 146 });
+    update({ leftButton: true, pointerX: 279, pointerY: 146 });
+    update({ leftButton: false, pointerX: 279, pointerY: 146 });
+    counters.logFullDialogs++;
+  }
   function answerOffer(acceptThis) {
     const x = acceptThis ? 111 : 207;
     update({ leftButton: false, pointerX: x, pointerY: 148 });
@@ -329,6 +338,7 @@ async function runAutoplay(spec) {
     for (let n = 0; n < 60; n++) {
       const stage = ctx.game.stage;
       if (stage === "announce") dismissAnnouncement();
+      else if (stage === "logfull") dismissLogFull();
       else if (stage === "offer") {
         const offer = ctx.game.map?.sim.pending?.offer;
         const price = offer?.price ?? 0;
@@ -1007,7 +1017,7 @@ async function runAutoplay(spec) {
         dateUpdate = ctx.updates;
         ctx.days++;
         if (ctx.game.stage === "map" && spec.bombard) bombardDay(map);
-      } else if (ctx.updates - dateUpdate > 6000 && ctx.game.stage !== "offer" && ctx.game.stage !== "announce") {
+      } else if (ctx.updates - dateUpdate > 6000 && ctx.game.stage !== "offer" && ctx.game.stage !== "announce" && ctx.game.stage !== "logfull") {
         check("calendar advances (no stall)", false, `no new day for ${ctx.updates - dateUpdate} updates at ${date} stage ${ctx.game.stage}`);
         endReason = "stall";
         break;
@@ -1029,7 +1039,7 @@ async function runAutoplay(spec) {
         }
       }
       if (ctx.updates % sampleEvery === 0) sample(`year ${years}`);
-      if (ctx.game.stage === "announce" || ctx.game.stage === "offer") settle();
+      if (ctx.game.stage === "announce" || ctx.game.stage === "offer" || ctx.game.stage === "logfull") settle();
       else if (ctx.game.stage === "map") update({});
       else {
         check("the map stays the active stage", false, `stage ${ctx.game.stage} at ${date}`);
@@ -1129,6 +1139,7 @@ async function runAutoplay(spec) {
     loads: counters.loads,
     offers: counters.offers,
     announcements: counters.announcements,
+    logFullDialogs: counters.logFullDialogs,
     moneyTopUps: counters.moneyTopUps,
     poolFull,
     poolMax,

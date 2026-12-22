@@ -123,6 +123,7 @@ check("a hooked window: its events, typed text, stored levels and freeze frames"
   ];
   const session = lib.groupInput(rows, 0, 1).get(0).screen;
   assert.deepEqual(session.events.map((e) => e.type), ["mouse", "typed"]);
+  assert.equal(session.events[1].frame, 70); // typed text is replayed when the original stored it
   assert.deepEqual([session.kind, session.entries, session.closed], ["staff", [{ pool: 4, value: 10 }], true]);
   assert.deepEqual(lib.menuSlack(session, 10, 94), { before: 0, after: 2 });
   throwsCode(() => lib.groupInput(rows.slice(0, 6), 0, 1), "input-tape");

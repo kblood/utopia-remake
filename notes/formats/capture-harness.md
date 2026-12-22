@@ -476,13 +476,15 @@ Divergences (original first):
 
 **Status 2026-12-22, later the same day.** M1 to M4 are fixed in `src/` after checking each against the disassembly. On the
 fixed tree `121345-launcher` and `121906-reports2` are equal (pictures included), and the runs named equal above stay equal.
-Two runs still exit 1 with equal state:
+Two runs still exited 1 with equal state:
 
 - `121906-trade2`: `market-sold` (386 pixels) and `market-bought` (372). Cause in the comparator, not the engine:
-  `groupInput()` replays typed text at the `typed` row's frame, but the original stores it 5 to 6 frames later (the `entry`
-  row), so the remake's 76-VBL hold is over when the picture is compared. A private copy that used the `entry` frame was equal;
-  `tools/` has not been changed.
+  `groupInput()` replayed typed text at the `typed` row's frame, but the original stores it 5 to 15 frames later (the `entry`
+  row), so the remake's 76-VBL hold was over when the picture was compared.
 - `121345-reports`: the picture `intel` was taken 10 frames after the window call and still shows the map.
+
+`groupInput()` now replays typed text at the `entry` row's frame. After that change `121906-trade2` exits 0 with its pictures
+equal (log panel and pointer box not counted), and `021557-staff` and `121907-scen6` still exit 0.
 
 Log panel (OBSERVED): in the tutorial it shows the picture at pass 0, part of it is still there at pass 1 (661 pixels changed), and
 it is the cleared fill from pass 2 on. The replayed scene starts with the picture, hence the 2394 uncounted pixels. The

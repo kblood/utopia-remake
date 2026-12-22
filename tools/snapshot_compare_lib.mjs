@@ -147,8 +147,8 @@ export function keyName(code) {
  * `menu` is null or `{ events, closed, freeze, thaw }`; `freeze` / `thaw` are the video frames at which the original set and
  * cleared the countdown freeze ($156A8 bit 4) around that menu session, or null for a tape without those rows. Freeze rows of
  * other dialogs are ignored. `screen` is null or `{ kind, events, entries, closed, freeze, thaw }` for a window the harness
- * hooks (staffing, tank orders, ship orders): `events` holds its button events and the text the harness typed, in tape order; `entries` the levels the
- * original stored. Every pass needs exactly one poll row.
+ * hooks (staffing, tank orders, ship orders): `events` holds its button events and the text the harness typed, in tape order (typed text carries the frame of its
+ * `entry` row, when the original stored it); `entries` the levels the original stored. Every pass needs exactly one poll row.
  */
 export function groupInput(rows, from, to, { gameOverPass = null } = {}) {
   const passes = new Map();
@@ -178,7 +178,12 @@ export function groupInput(rows, from, to, { gameOverPass = null } = {}) {
       if (!open || open.closed) bad(`a ${row.ev} row without an open window`);
       if (row.ev === "screen") open.events.push({ type: "mouse", row });
       else if (row.ev === "typed") open.events.push({ type: "typed", text: row.text, frame: row.frame });
-      else if (row.ev === "entry") open.entries.push({ pool: row.pool, value: row.value });
+      else if (row.ev === "entry") {
+        open.entries.push({ pool: row.pool, value: row.value });
+        // The original stores the number some frames after the harness sent it; timed holds (the market's) start here.
+        const typed = open.events.findLast((e) => e.type === "typed");
+        if (typed && Number.isInteger(row.frame)) typed.frame = row.frame;
+      }
       else open.closed = true;
     } else if (row.ev === "picture") {
       if (open && !open.closed) open.events.push({ type: "picture", row });
