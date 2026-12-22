@@ -59,7 +59,7 @@ The engine reads the player's WHDLoad 1.2 (0757) files for graphics, audio, text
 
 ## Status (what the engine covers)
 
-The browser remake runs from the player's own game folder: title/intro (the logo and title fades, then the credit roll, `src/game/intro.ts`), language, the boot stages (message, code check as patched by WHDLoad, slide show, final message and module ramp), the boot disk menu (scenario, load and Disk.4 choices held until its exit enters the map; the tutorial enters at once; the same hold applies to picks from the game proper's disk menu), scenario menus, the map with scrolling, build/demolish, markers, the
+The browser remake runs from the player's own game folder: title/intro (the logo and title fades, then the credit roll, `src/game/intro.ts`), language, the boot stages (message, code check as patched by WHDLoad, slide show, final message and module ramp), the boot disk menu (scenario, load and Disk.4 choices held until its exit enters the map; the tutorial enters by itself after its loading prompts; the same hold applies to picks from the game proper's disk menu), scenario menus, the map with scrolling, build/demolish, markers, the
 F1-F6, trade, staffing, intelligence, overview and council windows, building click windows (power, command centre, hospital, sports, ship yard, missile
 launchers, teleporter, guns), save/load, music and sound effects. The engine has implementation paths for economy, population, research, tank/ship-yard
 production, construction, crime, mine collapse, daily events, meteors, alien waves, enemy units, combat and ship/tank orders (`sim*.ts`, `enemies.ts`,

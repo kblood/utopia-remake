@@ -66,8 +66,9 @@ The 11 `$E9E2` rectangles, in index order, are `{16,47,50,80}`, `{48,79,50,80}`,
 without an intervening VBL wait, then branches back to `$B3D8` while the input routine reports no completed action. It does
 not return through `$157BC/$333A` until exit, so map simulation and entity movement wait. The remake polls modal input once per
 video update (50 Hz), the fastest cadence exposed by its browser input layer; it does not reproduce the original's tight CPU loop.
-On exit, `$158C6` branches directly to `$157BC` without a VBL wait. The remake counts video frames during the modal interval
-but freezes the outer-loop phase, then runs the next simulation pass on the next browser update.
+On exit, `$158C6` branches directly to `$157BC` without a VBL wait, but the drawing after the thaw takes 1 or 2 counted VBLs
+([map-rendering.md](map-rendering.md), "Build-menu exit"). The remake counts video frames during the modal interval, freezes the
+outer-loop phase, and runs the next simulation pass that many updates after the exit update.
 
 ### Menu panel rendering (`$B2AA` .. `$B680`, `$B258`, `$6A22`/`$69D8`, `$6B3C`; STATIC, 2026-11-06)
 Read from the player's local Disk.1 game image with the existing image tools (read-only, no emulator). Pixel
@@ -270,7 +271,7 @@ tick or RNG step runs; the state is written and the frame drawn once.
   or side-preview claim beyond the counts above.
 - **Message line at the build-selection commit (2026-11-11; STATIC trace + the same E capture, OBSERVED pixels).** `$6BA2` (Disk.1 `$6BA2`-`$6BD6`)
   runs `$309E` and `$6B10` for a non-zero tile, then `moveq #0,d0` / `bsr.w $551a`: it posts **string 0**, "Click on map to choose a site.",
-  on the message line (row 160; string 0 is not in the log-panel index set). The remake's exit commit (`Controls`, `controls.ts`) used to post
+  on the message line (row 160; string 0 is not in the log-panel index set; the one caller that logs it is the crime event, sim-port.md). The remake's exit commit (`Controls`, `controls.ts`) used to post
   the building name (type entry `+$10`, string `$1B` for the tank yard) there, which the original never does; that was an implementation
   choice from the first placement commit, not a traced behaviour. The commit now posts string 0 (`BUILD_SITE_PROMPT`), and the remake shows it in the exit frame (2026-11-13, `HANDOFF-2026-11-13-build-commit-prompt.md`; the timer reads 200 there, as in the traced `$552C`; the modal-exit hold, `game-text.md` section 4). Pixel check, staged
   with string 0 in `test/construction-site-capture-compare.mjs`: message-line rows 158..170, x 0..319, **0 of 4,160 mismatches**. Staging the

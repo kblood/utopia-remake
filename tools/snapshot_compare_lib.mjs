@@ -69,7 +69,9 @@ export function parseSnapshot(json, what) {
 // ---- which snapshots can be compared ---------------------------------------------------------------------------------------
 
 const SNAPSHOT_STEP = /^(snap|file|invasion):/;
-const INPUT_STEP = /^(move|click|rclick|press|release|cell|type|key)(:|$)/;
+const INPUT_STEP = /^(move|click|rclick|press|release|cell|over|type|key)(:|$)/;
+/** Steps that write into the original's RAM (tools/copperline/staging.py). */
+const STAGING_STEP = /^(poke|tank|ship|pin|gun|launcher|invention|spawn|wave):/;
 
 /**
  * For every snapshot-producing step of a run: how many input steps ran before it. Two snapshots with the same number have no
@@ -77,10 +79,21 @@ const INPUT_STEP = /^(move|click|rclick|press|release|cell|type|key)(:|$)/;
  * input step makes every number different, so that nothing is compared across an unknown input.
  */
 export function inputsBeforeSnapshots(steps, count) {
+  return stepsBeforeSnapshots(steps, count, INPUT_STEP);
+}
+/**
+ * The same count for staged RAM writes: a comparison may not cross one, because the remake never receives it. Steps run in
+ * order, so a run that stopped early wrote the first `count` snapshots.
+ */
+export function stagingBeforeSnapshots(steps, count) {
+  const planned = steps.filter((s) => SNAPSHOT_STEP.test(s)).length;
+  return stepsBeforeSnapshots(steps, planned, STAGING_STEP).slice(0, count);
+}
+function stepsBeforeSnapshots(steps, count, pattern) {
   const out = [];
   let inputs = 0;
   for (const step of steps) {
-    if (INPUT_STEP.test(step)) inputs++;
+    if (pattern.test(step)) inputs++;
     else if (SNAPSHOT_STEP.test(step)) out.push(inputs);
   }
   if (out.length === count) return out;
@@ -134,16 +147,17 @@ export function keyName(code) {
  * `menu` is null or `{ events, closed, freeze, thaw }`; `freeze` / `thaw` are the video frames at which the original set and
  * cleared the countdown freeze ($156A8 bit 4) around that menu session, or null for a tape without those rows. Freeze rows of
  * other dialogs are ignored. `screen` is null or `{ kind, events, entries, closed, freeze, thaw }` for a window the harness
- * hooks (staffing): `events` holds its button events and the text the harness typed, in tape order; `entries` the levels the
+ * hooks (staffing, tank orders, ship orders): `events` holds its button events and the text the harness typed, in tape order; `entries` the levels the
  * original stored. Every pass needs exactly one poll row.
  */
-export function groupInput(rows, from, to) {
+export function groupInput(rows, from, to, { gameOverPass = null } = {}) {
   const passes = new Map();
-  for (let pass = from; pass < to; pass++) passes.set(pass, { pass, poll: null, keys: [], menu: null, screen: null, messages: [] });
+  for (let pass = from; pass < to; pass++) passes.set(pass, { pass, poll: null, keys: [], menu: null, screens: [], get screen() { return this.screens[0] ?? null; }, day: false, messages: [], pictures: 0 });
   for (const row of rows) {
     const p = passes.get(row.pass);
     if (!p) continue;
     const bad = (why) => { throw new CompareError("input-tape", `pass ${row.pass}: ${why}`); };
+    const open = p.screens[p.screens.length - 1];
     if (row.ev === "poll") {
       if (p.poll) bad("two input polls");
       if (![row.x, row.y, row.frame].every(Number.isInteger) || typeof row.left !== "boolean" || typeof row.right !== "boolean") bad("malformed poll row");
@@ -157,26 +171,41 @@ export function groupInput(rows, from, to) {
       if (row.ev === "menu") p.menu.events.push(row);
       else p.menu.closed = true;
     } else if (row.ev === "screen-open") {
-      if (p.menu || p.screen) bad("a second window in one pass");
-      p.screen = { kind: row.kind, events: [], entries: [], closed: false, freeze: null, thaw: null };
+      if (p.menu || (open && !open.closed)) bad("a window opened over another one");
+      if (open && !(open.kind === "trade" && row.kind === "market")) bad(`a second window in one pass (${open.kind}, then ${row.kind})`);
+      p.screens.push({ kind: row.kind, id: row.id ?? null, events: [], entries: [], closed: false, freeze: null, thaw: null, innerThaw: null, between: 0 });
     } else if (row.ev === "screen" || row.ev === "typed" || row.ev === "entry" || row.ev === "screen-exit") {
-      if (!p.screen || p.screen.closed) bad(`a ${row.ev} row without an open window`);
-      if (row.ev === "screen") p.screen.events.push({ type: "mouse", row });
-      else if (row.ev === "typed") p.screen.events.push({ type: "typed", text: row.text });
-      else if (row.ev === "entry") p.screen.entries.push({ pool: row.pool, value: row.value });
-      else p.screen.closed = true;
+      if (!open || open.closed) bad(`a ${row.ev} row without an open window`);
+      if (row.ev === "screen") open.events.push({ type: "mouse", row });
+      else if (row.ev === "typed") open.events.push({ type: "typed", text: row.text, frame: row.frame });
+      else if (row.ev === "entry") open.entries.push({ pool: row.pool, value: row.value });
+      else open.closed = true;
+    } else if (row.ev === "picture") {
+      if (open && !open.closed) open.events.push({ type: "picture", row });
+      else p.pictures++;
     } else if (row.ev === "freeze" || row.ev === "thaw") {
       if (!Number.isInteger(row.frame)) bad(`malformed ${row.ev} row`);
-      // Only the pair around a build-menu session is used: the freeze while it is open, the first thaw after its exit.
-      const session = p.menu ?? p.screen;
+      // Only the pair around a session is used: the freeze while it is open, the first thaw after its exit.
+      const session = p.menu ?? open;
       if (session && (row.ev === "freeze" ? !session.closed : session.closed) && session[row.ev] === null) session[row.ev] = row.frame;
-    } else if (row.ev === "message") p.messages.push(row.index);
+      else if (session && !session.closed && row.ev === "thaw") session.innerThaw = row.frame;
+      else if (session && !session.closed && session.innerThaw !== null) { // the next page of the intelligence window
+        session.between += row.frame - session.innerThaw;
+        session.innerThaw = null;
+      }
+    } else if (row.ev === "day") p.day = true;
+    else if (row.ev === "message") p.messages.push(row.index);
     else bad(`unknown row ${row.ev}`);
   }
   for (const p of passes.values()) {
+    for (const session of p.screens) if (session.closed && session.thaw === null) session.thaw = session.innerThaw; // thawed before it returned
+    if (p.pass === gameOverPass) { // the dialog came before the poll of this pass, and the pass never went on
+      p.poll ??= { ...(passes.get(p.pass - 1)?.poll ?? { x: 160, y: 100, left: false, right: false }), pass: p.pass, event: false };
+      continue;
+    }
     if (!p.poll) throw new CompareError("input-tape", `no input poll recorded for pass ${p.pass}`);
     if (p.menu && !p.menu.closed) throw new CompareError("input-tape", `pass ${p.pass}: the menu was not closed before the capture ended`);
-    if (p.screen && !p.screen.closed) throw new CompareError("input-tape", `pass ${p.pass}: the window was not closed before the capture ended`);
+    if (p.screens.some((session) => !session.closed)) throw new CompareError("input-tape", `pass ${p.pass}: the window was not closed before the capture ended`);
   }
   return passes;
 }
@@ -184,7 +213,8 @@ export function groupInput(rows, from, to) {
 /**
  * Video frames the original's countdown counted inside a menu pass but outside the freeze: `before` between the pass's poll and
  * the freeze, `after` between the thaw and the next pass top. Both depend on how long the original took to draw, so like the
- * pass lengths they are pacing input measured from the capture. Zero for a tape without freeze / thaw rows.
+ * pass lengths they are measured from the capture. The comparator counts both for a window session, but only `before` for a
+ * build-menu session: there the remake's own menu-exit delay stands for `after`. Zero for a tape without freeze / thaw rows.
  */
 export function menuSlack(menu, pollFrame, nextTopFrame) {
   if (menu.freeze === null && menu.thaw === null) return { before: 0, after: 0 };
@@ -194,6 +224,58 @@ export function menuSlack(menu, pollFrame, nextTopFrame) {
   }
   return { before, after };
 }
+
+/** Kinds the original opens from its daily work, before the input poll of the pass. */
+export const DIALOGS = ["announce", "invention", "offer", "logfull"];
+
+/**
+ * The end of the recorded frames of a pass that opened the menu or a window: its poll, or for a dialog of the daily work the
+ * pass's own frames without the frozen ones. `gameOverPass` has no next pass top; its frames end at the freeze.
+ */
+export function sessionFrames(passes, passTops, gameOverPass = null) {
+  const frame = new Map(passTops.map((t) => [t.pass, t.frame]));
+  const out = new Map();
+  for (const p of passes.values()) {
+    const dialog = p.screens.find((session) => DIALOGS.includes(session.kind));
+    if (dialog && p.pass !== gameOverPass) out.set(p.pass, frame.get(p.pass + 1) - (dialog.thaw - dialog.freeze));
+    else if (dialog) out.set(p.pass, dialog.freeze);
+    else if (p.menu || p.screen) out.set(p.pass, p.poll.frame);
+  }
+  return out;
+}
+
+/**
+ * The pass in which the original raised its game over (announcement 0 or 1) and left the map loop for good, or null. No pass
+ * top follows it, so nothing after it can be compared.
+ */
+export function gameOverPass(rows, passTops) {
+  const row = rows.find((r) => r.ev === "screen-open" && r.kind === "announce" && r.id < 2);
+  return row && !passTops.some((t) => t.pass > row.pass) ? row.pass : null;
+}
+
+/**
+ * Pixels of a native 320x200 capture that differ from a remake frame, without the box of the pointer sprite. The log panel
+ * (x 8..311, rows 171..194) is counted apart: a snapshot holds no RAM that says what it shows, so the replay cannot seed it.
+ */
+export function comparePixels(capture, frame, pointer) {
+  const out = { compared: 0, differ: 0, masked: 0, panel: 0, box: null, first: [] };
+  if (capture.width !== 320 || capture.height !== 200) throw new CompareError("capture", `a native frame is ${capture.width}x${capture.height}, expected 320x200`);
+  for (let y = 0; y < 200; y++) {
+    for (let x = 0; x < 320; x++) {
+      const dx = x - pointer.x, dy = y - pointer.y;
+      if (dx >= -POINTER_BOX && dx <= POINTER_BOX && dy >= -POINTER_BOX && dy <= POINTER_BOX) { out.masked++; continue; }
+      out.compared++;
+      const at = (y * 320 + x) * 4, index = frame.pixels[y * 320 + x], mine = frame.palette[index];
+      if (mine && capture.rgba[at] === mine[0] && capture.rgba[at + 1] === mine[1] && capture.rgba[at + 2] === mine[2]) continue;
+      if (y >= 171 && y <= 194 && x >= 8 && x <= 311) { out.panel++; continue; }
+      out.differ++;
+      out.box = out.box ? [Math.min(out.box[0], x), Math.min(out.box[1], y), Math.max(out.box[2], x), Math.max(out.box[3], y)] : [x, y, x, y];
+      if (out.first.length < 4) out.first.push({ x, y, original: [...capture.rgba.slice(at, at + 3)], remake: mine ?? null });
+    }
+  }
+  return out;
+}
+const POINTER_BOX = 16;
 
 /** First place where two `{ pass, index }` message lists differ, as text, or null. */
 export function messageDifference(original, remake) {
@@ -232,7 +314,7 @@ function currentCaller() {
 
 /**
  * Replays the recorded `$2DCC` tape as the Sim's generator. Each draw is matched with the next row by pass, calling Sim
- * method (when the row's call site is in `sites`, keyed by return address) and range; the result is computed by the isolated
+ * method (when the row's call site is in `sites`, keyed by return address: a name, or a list for code with several callers) and range; the result is computed by the isolated
  * model of the original routine from the row's recorded D0 / TOD byte and the model's own seed, and checked against the
  * recorded seed and result. After the first mismatch the tape is not applied any more: draws return 0 and are only counted.
  */
@@ -260,7 +342,7 @@ export function createRngReplay({ rows, sites, model, caller = currentCaller }) 
     const site = sites.get(row.ret);
     const where = `tape row ${row.n} (${hex(row.ret)}, range ${row.range}, pass ${row.pass})`;
     if (row.pass !== replay.pass) { replay.diverge(`draw from ${fn} with range ${range}: the next is ${where}${site ? ` of ${site}` : ""}`); return 0; }
-    if (row.range !== range || (site !== undefined && site !== fn)) { replay.diverge(`original ${where}${site ? ` from ${site}` : ""}; remake draws range ${range} from ${fn}`); return 0; }
+    if (row.range !== range || (site !== undefined && !(Array.isArray(site) ? site.includes(fn) : site === fn))) { replay.diverge(`original ${where}${site ? ` from ${site}` : ""}; remake draws range ${range} from ${fn}`); return 0; }
     if (site === undefined) replay.unmappedSites.set(row.ret, fn);
     if ((model.seed >>> 0) !== row.seedBefore) { replay.diverge(`${where}: model seed ${hex(model.seed, 8)} differs from the recorded seed before the call ${hex(row.seedBefore, 8)}`); return 0; }
     const out = model.draw(row.d0, range, row.tod);

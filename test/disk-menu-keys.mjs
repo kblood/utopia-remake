@@ -28,7 +28,7 @@ globalThis.localStorage = {
 
 const { GameStrings } = await import("../dist/data/gamestrings.js");
 const { Game } = await import("../dist/game/game.js");
-const { DISK_BUTTON, DISK_MENU_BUTTONS } = await import("../dist/game/disk-menu.js");
+const { DISK_BUTTON, DISK_MENU_BUTTONS, TUTORIAL_LOADED_FRAMES, TUTORIAL_LOADING_FRAMES } = await import("../dist/game/disk-menu.js");
 const { keyUpToken } = await import("../dist/game/intro.js");
 const { readSlot } = await import("../dist/game/save.js");
 
@@ -262,13 +262,14 @@ function bootMenu() {
   check("4f: P typed in the boot menu pauses the held scene at its exit", g.stage === "map" && g.map.sim.paused === true, `paused ${g.map?.sim.paused}`);
 }
 
-// 4g. The tutorial enters at once (`$80C8` ends `bra $802C`): P typed before its icon is dispatched by the entry update.
+// 4g. The tutorial enters by itself (`$80C8` ends `bra $802C`): P typed before its icon is dispatched by the entry update.
 {
   const g = newGame();
   g.openMapDiskMenu();
   step(g);
   step(g, { keys: ["p"] });
   iconClick(g, DISK_BUTTON.tutorial);
+  for (let n = 0; n < TUTORIAL_LOADING_FRAMES + TUTORIAL_LOADED_FRAMES; n++) step(g); // `$80C8`: the loading prompts
   check("4g: the tutorial entry dispatches P in its entry update", g.stage === "map" && g.map.sim.paused === true, `paused ${g.map?.sim.paused}`);
 }
 

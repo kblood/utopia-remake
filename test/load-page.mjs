@@ -238,8 +238,9 @@ idle();
 const overMap = game.map;
 const overPasses = overMap.loop.passes;
 iconClick(DISK_BUTTON.load);
+check("the load page opens with the load list's prompt $13A ($8620 -> $85CA)", game.menu.promptCodes?.join() === strings.get(0x13a).join());
 tapLabel("EXIT");
-check("game over: EXIT on the load page is refused silently (the page stays, no pass, no note)", onLoadPage() && game.map === overMap && overMap.loop.passes === overPasses && game.menu.promptCodes === null, `stage ${game.stage} prompt ${game.menu?.promptCodes}`);
+check("game over: EXIT on the load page is refused silently (the page stays, no pass, the $13A prompt stays)", onLoadPage() && game.map === overMap && overMap.loop.passes === overPasses && game.menu.promptCodes?.join() === strings.get(0x13a).join(), `stage ${game.stage} prompt ${game.menu?.promptCodes}`);
 
 // ---- 3b. An EMPTY record refused on the load list: the list stays, and the rows and EXIT keep working --------------------------------
 // (a) Picture origin, nothing held: repeated refusals keep the list with $143; EXIT from the list is the picture's EXIT (one first pass).

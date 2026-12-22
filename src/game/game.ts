@@ -13,6 +13,7 @@ import { loadMap, loadTileSet, readScenarioRecords, type ScenarioRecord } from "
 import type { Screen } from "../gfx/screen.js";
 import { loadSprites } from "../data/sprites.js";
 import { AnnounceScene } from "./announce.js";
+import { InventionScene } from "./invention.js";
 import { LogFullScene } from "./log-full.js";
 import { SFX, type Sfx } from "../audio/sfx.js";
 import { OfferScene } from "./offer.js";
@@ -27,7 +28,7 @@ import { inspectDisk4Slot, prepareDisk4HeadlessEnemies, type Disk4HeadlessEnemyL
 import { applyDisk4LoadReset, applyDisk4ScenarioPointer, type Disk4ResetError } from "./disk4-reset.js";
 import type { SceneRestoreError } from "./disk4-scene.js";
 import { MapScene, type MapSceneOptions } from "./map.js";
-import { DISK_BUTTON, DiskMenuScene, EFFECTS_STRING, NO_GAME_TO_SAVE_STRING, SAVE_DONE_STRING, SAVE_NAME_CLICK_STRING, SAVE_NAME_EDIT_STRING, SAVE_NAME_STRING, SAVE_OPEN_STRING, SCENARIO_LOADED_STRING, SCENARIO_WAIT_STRING } from "./disk-menu.js";
+import { DISK_BUTTON, DiskMenuScene, EFFECTS_STRING, LOAD_OPEN_STRING, NO_GAME_TO_SAVE_STRING, SAVE_DONE_STRING, SAVE_NAME_CLICK_STRING, SAVE_NAME_EDIT_STRING, SAVE_NAME_STRING, SAVE_OPEN_STRING, SCENARIO_LOADED_STRING, SCENARIO_WAIT_STRING, TUTORIAL_LOADED_FRAMES, TUTORIAL_LOADING_FRAMES, TUTORIAL_LOADING_STRING } from "./disk-menu.js";
 import { MenuScene } from "./menu.js";
 import { NAME_PROMPT_COLUMNS, SaveNameEntry, wrapWords } from "./save-name.js";
 import { toggleMusic } from "./music-select.js";
@@ -220,10 +221,10 @@ export class Game {
   // The boot module (track 3) is started once, at the first update of the credit roll (`$78614`-`$78654`, before the roll loop at
   // `$78662`). Nothing else starts it; the boot stage's ramp stops it (`$78966`-`$78986`), so the game proper starts silent.
   private introTuneStarted = false;
-  private announce: AnnounceScene | null = null;
-  // Announcements the sim queued, in its order: the original's `$E770` calls block one after the other, so the remake shows them one
-  // dialog at a time and does not drop the later ones.
-  private announcements: number[] = [];
+  private announce: AnnounceScene | InventionScene | null = null;
+  // Announcements and inventions the sim queued, in its order: the original's `$E770` and `$DF5A` calls block one after the other,
+  // so the remake shows them one dialog at a time and does not drop the later ones. Both use the stage "announce".
+  private announcements: ({ kind: "announce"; id: number } | { kind: "invention"; bit: number })[] = [];
   // The log-full dialog ($C4EC, game-text.md section 5 step 4) over the frozen map frame, open while the map's log has a message
   // that waits for it (`MapScene.logFullPending`). `logFullRequested` is set by `Messages.onLogFull` during a map update (a pass
   // splice or a poll post); the next dialog check opens the dialog only if the message still waits.
@@ -273,6 +274,8 @@ export class Game {
    * disk menu takes no icon, row or right-button input (`$2E48` reads only the left button). Null otherwise.
    */
   private scenarioWait: { wasDown: boolean } | null = null;
+  /** Updates left of the tutorial's loading prompts (`$191`, then `$8B`); 0 = none. The menu reads no input meanwhile, as in `$80C8`. */
+  private tutorialLoad = 0;
   private selectedLanguage: Language = 0;
   private disk4Source: { bytes: Uint8Array; label: string } | null = null;
   private disk4Session: Disk4Session | null = null;
@@ -346,6 +349,7 @@ export class Game {
     const listPage = stage === "save" || stage === "load";
     const entries = listPage ? [...labels, { label: PAGE_EXIT_LABEL }] : labels;
     this.menu = new MenuScene(this.disk1, title, entries, { activate: listPage ? "release" : "press" });
+    if (stage === "load" && this.strings) this.menu.setPrompt(this.strings.get(LOAD_OPEN_STRING)); // `$13A`, the load list's prompt (`$8620` -> `$85CA`)
   }
 
   // F1-F6, trade, staffing and intelligence windows over the frozen map frame.
@@ -593,6 +597,12 @@ export class Game {
       this.waitForScenarioPress(input);
       return;
     }
+    if (this.tutorialLoad > 0) {
+      this.tutorialLoad--;
+      if (this.tutorialLoad === TUTORIAL_LOADED_FRAMES) this.diskMenu!.printPrompt(SCENARIO_LOADED_STRING); // `$810A`
+      else if (this.tutorialLoad === 0) this.startTutorial();
+      return;
+    }
     const result = this.diskMenu!.update(input);
     if (result === null) return;
     if (result.kind === "track") this.chooseTrack(result.track);
@@ -660,8 +670,9 @@ export class Game {
       case DISK_BUTTON.exit: // `$802C`
         this.exitMenus((note) => scene.printRemakeNote(note));
         break;
-      case DISK_BUTTON.tutorial: // `$80C8`
-        this.startTutorial();
+      case DISK_BUTTON.tutorial: // `$80C8`: "Loading Tutorial.." first; startTutorial() follows when the loading prompts are done
+        scene.printPrompt(TUTORIAL_LOADING_STRING);
+        this.tutorialLoad = TUTORIAL_LOADING_FRAMES + TUTORIAL_LOADED_FRAMES;
         break;
       case DISK_BUTTON.musicSelect: // `$1006`: `$82B8` closes any list first, and its `$84F4` erases the prompt (see heldPrompt)
         this.heldPrompt = 0;
@@ -701,7 +712,7 @@ export class Game {
 
   /**
    * `$80C8`: scenario record 0 with `$156AA` bits 7 (tutorial) and 2 (no-unit bonus) set and money `$7A120`. It ends with `bra $802C`
-   * (`$812E`), so the exit runs by itself and the tutorial enters the game at once, with or without the boot session (unlike a
+   * (`$812E`), so the exit runs by itself and the tutorial enters the game without an EXIT click, with or without the boot session (unlike a
    * scenario pick, which returns to the disk-menu loop). The state initialisation `$866E` and the record loader `$8B02` are the
    * same data the scenario start loads.
    */
@@ -790,6 +801,7 @@ export class Game {
     this.stage = "disk";
     this.menu = null;
     this.scenarioWait = null;
+    this.tutorialLoad = 0;
     this.pageReturn = null;
     this.diskMenu = new DiskMenuScene(this.disk1, this.strings!, { onButtonPress: () => this.sfx?.play(SFX.CLICK) });
     if (this.heldScene !== null && this.heldPrompt !== 0) this.diskMenu.printPrompt(this.heldPrompt);
@@ -1382,14 +1394,14 @@ export class Game {
     map.update(input);
     for (const event of map.sim.events.splice(0)) {
       if (event.kind === "invention") map.announceInvention(event.bit);
-      if (event.kind === "announce") this.announcements.push(event.id);
+      if (event.kind === "invention" || event.kind === "announce") this.announcements.push(event);
     }
     if (this.stage === "map") this.openWaitingDialog(map);
   }
 
   /**
-   * Opens the first dialog that waits for the map, in this order: the log-full dialog ($C4EC), then the queued announcements ($E770),
-   * then the offer. Returns false when none waits. The log-full order is HYPOTHESIS: the dialog is raised by the log post of the
+   * Opens the first dialog that waits for the map, in this order: the log-full dialog ($C4EC), then the queued announcements
+   * ($E770) and inventions ($DF5A), then the offer. Returns false when none waits. The log-full order is HYPOTHESIS: the dialog is raised by the log post of the
    * update, and the announcements of that update are queued by the sim's events, so the log-full dialog comes first; a log-full
    * dialog that closes is followed by the same check (case "logfull"), and so is an announcement (case "announce").
    */
@@ -1414,10 +1426,13 @@ export class Game {
     return false;
   }
 
-  // The next queued announcement ($E770) over the current map frame.
+  // The next queued announcement ($E770) or invention ($DF5A) over the current map frame.
   private startAnnouncement(): void {
-    const id = this.announcements.shift()!;
-    this.announce = new AnnounceScene(this.disk1, this.strings!, this.map!.screen, id, () => this.sfx?.play(SFX.CLICK));
+    const next = this.announcements.shift()!;
+    const click = (): void => this.sfx?.play(SFX.CLICK);
+    this.announce = next.kind === "invention"
+      ? new InventionScene(this.disk1, this.strings!, this.map!.screen, next.bit, click)
+      : new AnnounceScene(this.disk1, this.strings!, this.map!.screen, next.id, click);
     this.stage = "announce";
   }
 

@@ -74,7 +74,7 @@ function putMissile(a, i, o) {
   a[at + 8] = o.hp ?? 40; a[at + 9] = o.mode ?? 4; a[at + 10] = o.tech ?? 1;
   a[at + 11] = o.tx;
   put32(a, at + 0x0c, ((o.ty * 0x1000000) + o.target) >>> 0);
-  a[at + 0x10] = o.lift ?? 0; a[at + 0x12] = 2;
+  a[at + 0x10] = o.lift ?? 0; a[at + 0x11] = a[at + 0x12] = 0xff; // $381E
   put32(a, at + 0x14, ptr(o.x, o.y));
 }
 function putEnemy(a, list, i, o) {
@@ -125,8 +125,8 @@ const spawnGround = (e, x, y) => {
   const i = e.sys.inspectShip(m);
   check("its enemy pointer is the fixed ground slot 0 (address $3A146), not an object or a coordinate", i.targetSlot.air === false && i.targetSlot.index === 0 && i.targetOccupied === true && enemySlotAddress(i.targetSlot) === gndAddr(0));
   check("count word +1, no type 17 count, no lost/morale change, no message (no $C8)", e.state.word(COUNT_SHIPS) === ships0 + 1 && e.state.long(COUNT17) === 0 && e.state.long(LOST) === 0 && e.sim.messages.length === e.msg0);
-  check("reservation = launcher cell: air mark + ship flag set there, nowhere else, extra record is the default", cell(e, 24, 30) & AIR_LAYER && flag(e, 24, 30) & FLAG_SHIP && airMarks(e) === 2 &&
-    i.rx === 24 && i.ry === 30 && i.vx === 0 && i.vy === 0 && i.next === 0 && i.turn === 2);
+  check("reservation = launcher cell: air mark + ship flag set there, nowhere else, +$11/+$12 stay $FF ($381E)", cell(e, 24, 30) & AIR_LAYER && flag(e, 24, 30) & FLAG_SHIP && airMarks(e) === 2 &&
+    i.rx === 24 && i.ry === 30 && i.vx === 0 && i.vy === 0 && i.next === 0xff && i.turn === 0xff);
   check("the launch sound is played once", e.calls.sound.length === 1);
 }
 

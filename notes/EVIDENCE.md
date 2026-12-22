@@ -1,12 +1,12 @@
 # Evidence tiers by subsystem
 
-How far each part of the remake has been checked against the original game. Status as of 2026-11-28 (stream R2 in
-[REVIEW-PLAN.md](REVIEW-PLAN.md)). Streams R3 to R7 were open then; update the rows when their results land.
+How far each part of the remake has been checked against the original game. Started 2026-11-28 (stream R2 in
+[REVIEW-PLAN.md](REVIEW-PLAN.md)); rows updated 2026-12-22 for the captures of section 2.
 
 Summary: most behaviour is ported from static analysis of the player's files and checked only against the remake itself. The
-comparisons with a running original are narrow, and most rest on one-off captures kept outside the repository. A repeatable
-capture harness appeared on 2026-11-28 ([formats/capture-harness.md](formats/capture-harness.md), stream R4); it covers the
-tutorial route, so it re-creates inputs for only a few of them.
+comparisons with a running original are narrow. A repeatable capture harness appeared on 2026-11-28
+([formats/capture-harness.md](formats/capture-harness.md), stream R4); on 2026-12-22 it covered the tutorial and scenarios 1
+and 6, scripted input, staged units and some window pictures. It does not re-create the older one-off captures.
 
 ## 1. Tiers
 
@@ -67,8 +67,26 @@ The audio comparison of stream R6 (`formats/audio-verification.md`) had an empty
 Two captures of the running original with real player input, replayed with `tools/compare_snapshots.mjs` through
 `MapScene` and `StaffingScreen` (`capture-harness.md` sections 6 and 8, scenario 0, Copperline 1.0.1, `dist/` built that
 day from the working tree). 1128 and 1786 passes: every compared byte equal at 14 and 15 checkpoints, 50/50 and 59/59
-draws, same message strings in the same passes. Countdown `$14590` needs the original's post-window VBLs as measured
-pacing input (2 per window session). The captures are in the git-ignored `captures/` folder.
+draws, same message strings in the same passes. Countdown `$14590` then needed the original's post-window VBLs as measured
+pacing input (2 per build-menu session with an item pending). The remake now runs that delay itself after a build-menu exit;
+window sessions are still measured. The captures are in the git-ignored `captures/` folder.
+
+### Staged runs and section 10 (2026-12-22)
+
+One machine (Copperline 1.0.1, A1200 profile); details in `capture-harness.md` sections 9 and 10. "Equal" means every compared
+byte, draw and message at the checkpoints; unmodelled and excluded bytes are listed in section 8.
+
+- **Staged** (state written into the original's RAM, so an input on both sides and not evidence in itself): tank orders, ship
+  orders, landings, hover, combat, guns, invasion (waves launched by the original's own event), missile launches, invention
+  dialogs. D1-D5 and M1-M4 were found this way or by section 10, and fixed.
+- **Unstaged:** scenario 1 idle for 2000 passes, scenario 6 for 1300 passes with one tax entry, tutorial trade entries.
+- **Pixels:** F1-F6, staffing, trade, market (before, item selected, after the result), both launchers, command centre and two
+  invention texts were equal outside the log panel and a box at the pointer, one state each. The intelligence window was equal
+  after the fix (`121906-reports2`).
+- **Still not equal:** two market pictures of `121906-trade2` (the comparator replays typed text early; a private fixed copy was
+  equal, the tree is not changed) and one `intel` picture of `121345-reports` (taken before the window was drawn). Runs
+  `101509`, `101851`, `102738`, `103751` and `121345-trade` diverge for capture reasons.
+- **Not compared:** overview, council, offer and log-full windows; the log panel; other scenarios and building windows.
 
 ## 3. Subsystems
 
@@ -95,6 +113,7 @@ Paths are relative to the repository root; note names without a path are in `not
 | Tutorial start and first pass: selected stable fields (date, difficulty, flags, object count, quality of life, alien type). Money differs (506050 captured, 506030 in the remake); the note explains it by a different RNG draw | VERIFIED-AGAINST-ORIGINAL (one run, those fields only) | `test/tutorial-route.mjs`, `test/tutorial-money.mjs`; `game-proper.md` "Live run of the route" | Second run, full state comparison |
 | One tank-yard placement: price 6000, money and expenditure change, construction weeks and builder count | VERIFIED-AGAINST-ORIGINAL (checked by hand, those values only) | `building.md` "Observed gameplay trace: tank yard" and the price measurement | Comparator that places the building in the remake and compares state |
 | Tutorial colony with player input: build-menu selection (pages 1 to 3), placement, a refused placement, construction of a solar panel, tank yard and store to completion, demolishing a finished building and a site, staffing caps for two pools, and the monthly boundaries 01/08 to 01/10/2090 (state image, object records, map words) | VERIFIED-AGAINST-ORIGINAL (two scripted runs, 2026-12-22; compared at chosen passes, not every pass) | `capture-harness.md` section 6 "Scripted input runs"; `tools/compare_snapshots.mjs` | Other buildings and scenarios, power and resource shortages, unit production |
+| Idle runs of scenarios 1 (2000 passes) and 6 (1300 passes, one tax entry); one sale, one purchase, tax, retain level and grant entries in the tutorial | VERIFIED-AGAINST-ORIGINAL (those runs only, 2026-12-22) | `capture-harness.md` section 10 | Longer runs, other scenarios, offers |
 | Warehouse goods capacity and overflow | STATIC-TRACE | `game-state.md` 5.17; `test/goods-capacity.mjs` reproduces two captured endpoints, with a call order the capture does not record | Per-call capture |
 | All other simulation: other periods, daily events, crime, research, trade, council, ship yard, construction, power, quality of life | STATIC-TRACE | `sim-port.md`, `game-state.md`; `test/sim.mjs`, `test/construction.mjs`, `test/build.mjs`, `test/buildings.mjs`, `test/screens.mjs` | RAM snapshots at date boundaries over a long run |
 | Long runs without crashes or broken invariants | SELF-CONSISTENT-TESTS | `test/playthrough.mjs` (about 20,000 updates per scenario, less than one game year), `test/soak.mjs`, `test/autoplay.mjs` (not in `npm test`) | This is stability, not fidelity |
@@ -104,7 +123,8 @@ Paths are relative to the repository root; note names without a path are in `not
 | Scope | Tier | Backing | What would upgrade it |
 |---|---|---|---|
 | One tank, one order to a pin, directions 3 and 2, arrival: baseline and passes 6/14/22/30/38. The original ran 5-VBL passes, the remake 4; passes are compared, not time. Found and fixed one divergence | VERIFIED-AGAINST-ORIGINAL (one route; last recorded run 2026-11-07) | `test/tank-original-compare.mjs`; `runtime-checkpoints.md` section 6 | More directions, blocked cells, groups |
-| Other movement, blocking, group orders, requisition, teleport, pause, combat, drawing | STATIC-TRACE | `units.md`, `ship-control.md` section 4; `test/units.mjs`, `test/orders.mjs`, `test/order-input.mjs`, `test/tank-lifecycle.mjs` (synthetic) | Captures of those cases |
+| Tank orders (single, near-tank, near-pin, stop, front) and combat and gun fire, with staged tanks, guns and enemies | VERIFIED-AGAINST-ORIGINAL (those staged runs, state only) | `capture-harness.md` section 9 | Natural play, other cases |
+| Other movement, blocking, requisition, teleport, pause, drawing | STATIC-TRACE | `units.md`, `ship-control.md` section 4; `test/units.mjs`, `test/orders.mjs`, `test/order-input.mjs`, `test/tank-lifecycle.mjs` (synthetic) | Captures of those cases |
 
 ### Aliens, enemy units, own ships, missiles
 
@@ -113,9 +133,11 @@ Paths are relative to the repository root; note names without a path are in `not
 | One ground invasion: queued, spawned, moving, demolition, gun kill, after kill. RAM-staged; the baseline object count is inconsistent with its records; RNG, TOD and raster values injected | VERIFIED-AGAINST-ORIGINAL (that staged sequence only; last recorded run 2026-11-10) | `test/invasion-original-compare.mjs`; `runtime-checkpoints.md` section 7 | Capture of an invasion in ordinary play (the one recorded search found none) |
 | One Gun A cycle against a stationary crusher: timer, hit points, tile flash, kill and flag clear. RAM-staged | VERIFIED-AGAINST-ORIGINAL (one gun, one target) | `enemies.md` "Live-original Gun A observation"; `test/enemies.mjs` | Other guns, moving targets |
 | Special-sprite state, including the alien apparition's phase and frame, at four frames of the monthly transition | VERIFIED-AGAINST-ORIGINAL (four frames, state only) | `sim-port.md` "Monthly RNG tape"; `test/production-original-compare.mjs` | Longer sequence, drawn pixels |
-| Enemy movement and attacks (crusher step, aircraft, bombers, kamikaze), waves, defection, meteor | STATIC-TRACE | `enemies.md`; `test/enemies.mjs`, `test/aliens.mjs`, `test/invasion-lifecycle.mjs` (synthetic), `test/invasion-contract.mjs` (contract only), `test/area-blast.mjs` | Per-type captures |
-| Own ships: orders, flight, fuel, landing, destruction | STATIC-TRACE | `ship-control.md`; `test/orders.mjs`, `test/ship-lifecycle.mjs` (uses declared state pokes) | Capture a ship from yard to landing |
-| Missiles | STATIC-TRACE | `ship-control.md` 5c-5e; `test/missile-runtime.mjs`, `test/blast-mark.mjs`, `test/freed-records.mjs` | Capture a launch and a hit |
+| Enemy types 22-27 and waves in staged runs (24 and 27 only as rewritten queue entries), one invasion launched by the original's event from staged conditions | VERIFIED-AGAINST-ORIGINAL (those runs, state and draws) | `capture-harness.md` section 9 | Natural waves, other scenarios |
+| Other enemy behaviour, defection, meteor | STATIC-TRACE | `enemies.md`; `test/enemies.mjs`, `test/aliens.mjs`, `test/invasion-lifecycle.mjs` (synthetic), `test/invasion-contract.mjs` (contract only), `test/area-blast.mjs` | Per-type captures |
+| Own ships: hover, go-hover, land, go-land, refused pad, fuel run-out, front, overlapping landings; missile launches from both launcher sizes (all staged) | VERIFIED-AGAINST-ORIGINAL (those staged runs, state only) | `capture-harness.md` sections 9 and 10 | Ships built in play, restored ships |
+| Own ships otherwise: destruction cases, refuelling | STATIC-TRACE | `ship-control.md`; `test/orders.mjs`, `test/ship-lifecycle.mjs` (uses declared state pokes) | Capture a ship from yard to landing |
+| Missile flight, hits and daily refresh beyond the captured launch runs | STATIC-TRACE | `ship-control.md` 5c-5e; `test/missile-runtime.mjs`, `test/blast-mark.mjs`, `test/freed-records.mjs` | Capture a launch and a hit |
 
 ### Weekly battle and late game
 
@@ -142,7 +164,8 @@ Paths are relative to the repository root; note names without a path are in `not
 | Side preview of one 1 x 1 building: 0 mismatches of 1,156 pixels in two captures | VERIFIED-AGAINST-ORIGINAL (2026-11-10) | `building.md` "Side preview comparison"; `test/build-side-preview-capture-compare.mjs` | 2 x 2 buildings, other tiles |
 | Full frame after one tank-yard placement, two captures: 0 mismatches of 64,000, with the state (money, date, pointer, blink phase, site record) staged from values read in the original | VERIFIED-AGAINST-ORIGINAL (two frames, last recorded run 2026-11-12) | `building.md`; `test/construction-site-capture-compare.mjs` | Frames produced by running the remake, not staging |
 | Title and language screens | VERIFIED-AGAINST-ORIGINAL | See "Loaders and decoders" | |
-| All other screens (reports, trade, staffing, intelligence, overview, council, building windows, disk menu, announcements, boot stages, fades), sprites in motion, draw order, background restore | STATIC-TRACE | `screens.md`, `screens-misc.md`, `building-screens.md`, `map-rendering.md`; `test/screens.mjs`, `test/draw-list.mjs`, `test/boot-stages.mjs`, `test/palette-fade.mjs`, `test/overview.mjs`, `test/map-background.mjs` | Window grabs per screen and a comparator |
+| F1-F6, staffing, trade, market, intelligence, both launcher windows, command centre, two invention dialogs | VERIFIED-AGAINST-ORIGINAL (one state each, 2026-12-22, log panel and pointer box excluded) | `capture-harness.md` section 10 | Other contents and states |
+| All other screens (overview, council, offer, log-full, other building windows, disk menu, announcements, boot stages, fades), sprites in motion, draw order, background restore | STATIC-TRACE | `screens.md`, `screens-misc.md`, `building-screens.md`, `map-rendering.md`; `test/screens.mjs`, `test/draw-list.mjs`, `test/boot-stages.mjs`, `test/palette-fade.mjs`, `test/overview.mjs`, `test/map-background.mjs` | Window grabs per screen and a comparator |
 
 ### Input and timing
 
@@ -150,6 +173,7 @@ Paths are relative to the repository root; note names without a path are in `not
 |---|---|---|---|
 | A few constants observed on Copperline: main-loop pass of 4 VBLs (5 at some pointer positions), one animation step per pass, one scroll step per poll, disk-menu message countdown of 53 VBLs, overview blink of 10 VBLs on an A1200 profile (14 on an A600) | VERIFIED-AGAINST-ORIGINAL (observed values only, one emulator). The remake uses a fixed 4 and does not model the pointer or machine dependence | `map-rendering.md` section 6; `screens.md` "Blink cadence" and countdown; `capture-harness.md` section 6 (pass tops 4 or 5 frames apart, the first 6); `test/disk-menu.mjs` | WinUAE or hardware runs; a decision on the target machine |
 | Left presses and releases on the map, build menu and staffing window, the typed number entry, and their exits (state effects only) | VERIFIED-AGAINST-ORIGINAL (2026-12-22, the clicks and keys of the two scripted runs) | `capture-harness.md` sections 6 and 8 | Right-click picks, keys, pause, other windows |
+| Clicks and typed entries in the tank, ship, staffing, trade, market, intelligence and launcher windows of the 2026-12-22 runs (state effects) | VERIFIED-AGAINST-ORIGINAL (those inputs only) | `capture-harness.md` sections 9 and 10 | Other inputs |
 | Other press and release handling, key latches, modal windows, pause, window exits, frame timing of draws, messages and fades | STATIC-TRACE (interaction and timing never compared) | `screens.md`, `game-text.md`, `text.md`; `test/window-input.mjs`, `test/order-input.mjs`, `test/map-loop.mjs`, `test/command-buttons.mjs`, `test/disk-menu-keys.mjs`, `test/intro.mjs` | Scripted input in the original with frame-by-frame comparison |
 
 ### Music

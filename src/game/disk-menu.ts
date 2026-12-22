@@ -81,6 +81,20 @@ export const NO_GAME_TO_SAVE_STRING = 0x18a;
  * shows it on the list prompt (`printPrompt`, game.ts `pickScenario`). A right click does not close the scenario list (see `update`).
  */
 export const SCENARIO_LOADED_STRING = 0x8b;
+/** `$80EA` (icon 6): "Loading Tutorial..", on the list prompt (`$8462`) while `$866E` and `$8B02` set the scenario up. */
+export const TUTORIAL_LOADING_STRING = 0x191;
+/**
+ * How long the two tutorial prompts stay up. `$191` is printed at `$80F0`; `$810A` prints `$8B` when the scenario is loaded, and the exit
+ * at `$812E` follows at once. REFERENCE PROFILE (EMULATOR, Copperline 1.0.1, A1200 / 68020 / PAL, one run, 2026-12-22): `$191` printed
+ * at VBL 11 after the handler's start, `$8B` at VBL 18, first map pass at VBL 19. The load time depends on the machine and its disk.
+ */
+export const TUTORIAL_LOADING_FRAMES = 7;
+export const TUTORIAL_LOADED_FRAMES = 1;
+/**
+ * `$8620` (icon 0, mode 2): "Click on slot to load game from...", printed by `$85CA` when the load list opens. The remake shows it on
+ * its load page's status line until a pick replaces it.
+ */
+export const LOAD_OPEN_STRING = 0x13a;
 /**
  * `$855A` (icon 2, after its click): "Insert scenario disk in internal drive and click mouse button..", printed on the list prompt by
  * `$8462` (`move.w #$13B,d0`). `$2E48` then waits for the left button to go DOWN with a raw poll (`btst.b #6,$bfe001`): no latch,

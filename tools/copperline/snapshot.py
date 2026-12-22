@@ -21,9 +21,22 @@ Steps
     press:left|right      hold a button down from where the machine is paused (no emulated time passes)
     release:left|right    let it go again. `press:left pass:+1 release:left pass:+1` is a one-pass click
     cell:X,Y              move the game pointer over map cell (X,Y) of the current view
+    over:tank|ship,SLOT   move the game pointer over the cell that unit stands on now
+    window:KIND           fail unless that window is open (needs --tape): tank, ship, staff, building (any window a click on a
+                          building opens), trade, market, f1..f6, intel, announce, invention, offer, logfull
     type:TEXT | key:CODE  type text, or press a raw Amiga key code
+    poke:ADDR=HEX@REASON  staged write (hexadecimal address and bytes) at a pass top; recorded in run.json, see staging.py
+    tank:X,Y[,TYPE]       staged own tank (type 9 or 10)
+    ship:TYPE,X,Y[,FUEL]  staged own ship, landed (types 11..16)
+    pin:N,X,Y             staged marker pin 1..8
+    gun:A|B,X,Y           staged finished one-cell gun (A = tile $1F, B = tile $0F)
+    launcher:S|L,X,Y      staged finished missile launcher (S = tile $30, L = tile $31)
+    invention:BIT         staged finished invention: the next check of the original announces it ($1135A -> $DF5A)
+    spawn:X,Y,LEVEL,ENTRY,COUNT   staged queue of alien wave entries that the original's spawner then creates near X,Y
+    wave:LEVEL            staged attack: the next event 9 of the original launches a wave of that level
     screenshot:NAME       write screens/NAME.png
-    native:NAME           write screens/NAME.png from the emulator's unscaled frame
+    native:NAME           write screens/NAME.png from the emulator's unscaled 320x200 frame; with --tape the comparator compares
+                          it pixel by pixel when a window is open at that moment (then 0.6 emulated s pass first)
 """
 
 from __future__ import annotations
@@ -39,6 +52,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import boot  # noqa: E402
 from boot import HarnessError, Machine, StageTimeout, log  # noqa: E402
+import staging  # noqa: E402
+from staging import Stager  # noqa: E402
 
 # ---- RAM regions: the union of what test/{tank,production,invasion}-original-compare.mjs read --------------------------
 # Separate, non-overlapping segments (the tank comparator only compares segments starting inside the map/flag regions).
@@ -76,10 +91,25 @@ MENU_EVENT = 0xB3E8  # build menu loop, reached only when its `jsr $50B2` report
 MENU_EXIT = 0xB40C  # build menu exit, before it returns the pending item
 FREEZE = 0xB680  # entry of the routine that sets $156A8 bit 4 (the VBL handler then skips the countdown)
 THAW = 0xB67E  # the rts after $B628 cleared that bit again
+DAY_STEP = 0x5654  # date check $564A with the day bit set (it was just cleared): the date steps in this pass
 STAFF_OPEN = 0xBAAE  # staffing window, once per opening
 STAFF_EVENT = 0xBC14  # its loop, reached only when `jsr $50B2` reported an event
 STAFF_VALUE = 0xBD40  # the typed level is stored: D1 = level, D2 = pool * 4
 STAFF_EXIT = 0xBC5A
+# The two order windows of a right click on a unit. Their loops $C6EC / $DCDC repeat `jsr $50B2` until it reports an event.
+TANK_OPEN, TANK_EVENT, TANK_VALUE = 0xC5BE, 0xC6F4, 0xC876  # $C876: the typed count D1 is stored at $F174
+TANK_EXITS = (0xC880, 0xC8DC)  # exit button, stop button
+SHIP_OPEN, SHIP_EVENT, SHIP_EXIT = 0xDAB4, 0xDCE4, 0xDDB2  # $DAB4: after the refusal of a ship that builds a pad
+# Every other window. Entry address -> kind; all of them open through FREEZE and poll through $50B2.
+WINDOW_ENTRIES = {
+    0xB81C: "f1", 0xBA1E: "f2", 0xBD9E: "f3", 0xC516: "f4", 0xD6BA: "f5", 0xE1AA: "f6", 0xCC8E: "trade", 0xD106: "market",
+    0xE2D2: "intel", 0xF176: "overview", 0x15CFE: "council", 0xE770: "announce", 0xDF5A: "invention", 0xDED0: "offer", 0xC4EC: "logfull",
+}
+WINDOW_KINDS = ("tank", "ship", "staff", "building", *WINDOW_ENTRIES.values())
+OWN_HOOKS = ("tank", "ship", "staff")  # these have their own event, entry and exit points above
+POLL_EVENT = 0x50DA  # the rts of $50B2 taken when it reports an event (D0 = 0)
+NUMBER_PARSED = 0x15CFC  # rts of $15CD0: D1 = the number typed at $5110
+WINDOW_RETURNS = {"intel": 0xE36E, "overview": 0x15AA4}  # not left at their (first) THAW, unlike the others
 MESSAGE_LINE = 0x551A  # post string D0 on the message line
 MESSAGE_LOG = 0x5A8C  # post string D0 in the log panel
 
@@ -119,6 +149,9 @@ class Capture:
         self.events: list[dict] = []  # production-style stream in arrival order (rng, top, snap)
         self.input_rows: list[dict] = []  # what the original's input poll saw, pass by pass (recorded with --tape)
         self._pending: dict | None = None
+        self._window: str | None = None  # kind of the open window
+        self._menu = False
+        self.stager = Stager(machine)
         self.sites = invasion_sites() if tape else {}
         self.out.mkdir(parents=True, exist_ok=True)
         status = machine.status()
@@ -133,15 +166,30 @@ class Capture:
             machine.observe(RASTER_WAVE, self._raster)
             machine.observe(INPUT_POLL, self._input_poll)
             machine.observe(INPUT_KEYS, self._input_keys)
-            machine.observe(MENU_OPEN, lambda stop: self._input_row(stop, "menu-open"))
+            machine.observe(MENU_OPEN, self._menu_open)
             machine.observe(MENU_EVENT, lambda stop: self._input_row(stop, "menu", **self._input_state()))
-            machine.observe(MENU_EXIT, lambda stop: self._input_row(stop, "menu-exit"))
-            machine.observe(FREEZE, lambda stop: self._input_row(stop, "freeze"))
-            machine.observe(THAW, lambda stop: self._input_row(stop, "thaw"))
-            machine.observe(STAFF_OPEN, lambda stop: self._input_row(stop, "screen-open", kind="staff"))
+            machine.observe(MENU_EXIT, self._menu_exit)
+            machine.observe(FREEZE, self._freeze)
+            machine.observe(DAY_STEP, lambda stop: self._input_row(stop, "day"))
+            machine.observe(THAW, self._thaw)
+            machine.observe(STAFF_OPEN, lambda stop: self._open(stop, "staff"))
             machine.observe(STAFF_EVENT, lambda stop: self._input_row(stop, "screen", **self._input_state()))
             machine.observe(STAFF_VALUE, self._staff_value)
-            machine.observe(STAFF_EXIT, lambda stop: self._input_row(stop, "screen-exit"))
+            machine.observe(STAFF_EXIT, self._close)
+            machine.observe(TANK_OPEN, lambda stop: self._open(stop, "tank"))
+            machine.observe(TANK_EVENT, lambda stop: self._input_row(stop, "screen", **self._input_state()))
+            machine.observe(TANK_VALUE, lambda stop: self._input_row(stop, "entry", pool=0, value=self.m.regs()["d1"] & 0xFF))
+            for pc in TANK_EXITS:
+                machine.observe(pc, self._close)
+            machine.observe(SHIP_OPEN, lambda stop: self._open(stop, "ship"))
+            machine.observe(SHIP_EVENT, lambda stop: self._input_row(stop, "screen", **self._input_state()))
+            machine.observe(SHIP_EXIT, self._close)  # also reached by the refusal, which opened no window
+            for pc, kind in WINDOW_ENTRIES.items():
+                machine.observe(pc, lambda stop, kind=kind: self._open(stop, kind))
+            machine.observe(POLL_EVENT, self._window_event)
+            machine.observe(NUMBER_PARSED, self._number)
+            for kind, pc in WINDOW_RETURNS.items():
+                machine.observe(pc, lambda stop, kind=kind: self._close(stop) if self._window == kind else None)
             machine.observe(MESSAGE_LINE, lambda stop: self._input_row(stop, "message", to="line", index=self.m.regs()["d0"] & 0xFFFF))
             machine.observe(MESSAGE_LOG, lambda stop: self._input_row(stop, "message", to="log", index=self.m.regs()["d0"] & 0xFFFF))
 
@@ -205,8 +253,14 @@ class Capture:
         self.events.append(row)
 
     def _tod_gate(self, stop: dict) -> None:
-        self.tod_rows.append({"n": len(self.tod_rows) + 1, "pass": self.pass_index, "frame": stop["frame"],
-                              "site": "enemy-attack-tod-gate", "ret": "$1269A", "value": self.m.regs()["d1"] & 0xFF})
+        regs = self.m.regs()
+        # A VBL interrupt taken at the breakpoint returns to the same PC and stops there again. An enemy attacks at most
+        # once per pass, so a second stop for the same record in the same pass is that repeat, not a second read.
+        last = self.tod_rows[-1] if self.tod_rows else None
+        if last and last["pass"] == self.pass_index and last["record"] == f"${regs['a5']:X}":
+            return
+        self.tod_rows.append({"n": len(self.tod_rows) + 1, "pass": self.pass_index, "frame": stop["frame"], "cck": stop.get("cck"),
+                              "site": "enemy-attack-tod-gate", "ret": "$1269A", "record": f"${regs['a5']:X}", "value": regs["d1"] & 0xFF})
 
     def _raster(self, stop: dict) -> None:
         self.raster_rows.append({"n": len(self.raster_rows) + 1, "pass": self.pass_index, "frame": stop["frame"],
@@ -214,6 +268,55 @@ class Capture:
 
     def _input_row(self, stop: dict, ev: str, **fields) -> None:
         self.input_rows.append({"ev": ev, "pass": self.pass_index, "frame": stop["frame"], **fields})
+
+    def _menu_open(self, stop: dict) -> None:
+        self._menu = True
+        self._input_row(stop, "menu-open")
+
+    def _menu_exit(self, stop: dict) -> None:
+        self._menu = False
+        self._input_row(stop, "menu-exit")
+
+    def _open(self, stop: dict, kind: str) -> None:
+        if self._window is None:  # the council room calls the report routines: they stay part of its session
+            self._window = kind
+            fields = {"id": self.m.regs()["d1"] & 0xFF} if kind in ("announce", "invention") else {}
+            self._input_row(stop, "screen-open", kind=kind, **fields)
+
+    def _close(self, stop: dict) -> None:
+        if self._window is not None:
+            self._input_row(stop, "screen-exit")
+        self._window = None
+
+    def _freeze(self, stop: dict) -> None:
+        if self._window is None and not self._menu:  # every other way to $B680 has its entry in WINDOW_ENTRIES
+            self._open(stop, "building")
+        self._input_row(stop, "freeze")
+
+    def _thaw(self, stop: dict) -> None:
+        if self._window is not None and self._window not in OWN_HOOKS and self._window not in WINDOW_RETURNS:
+            self._close(stop)
+        self._input_row(stop, "thaw")
+
+    def _window_event(self, stop: dict) -> None:
+        if self._window is None or self._window in OWN_HOOKS:
+            return
+        state = self._input_state()
+        last = self.input_rows[-1]
+        # An interrupt taken at the breakpoint returns to it and stops there again: the same event, not a second one.
+        if last["ev"] == "screen" and stop["frame"] - last["frame"] <= 1 and all(last[k] == state[k] for k in ("x", "y", "left", "right")):
+            return
+        self._input_row(stop, "screen", **state)
+
+    def _number(self, stop: dict) -> None:
+        if self._window is not None and self._window not in OWN_HOOKS:
+            self._input_row(stop, "entry", value=self.m.regs()["d1"])
+
+    def picture(self, name: str) -> None:
+        """Marks where in the input a native frame was saved, for the comparator's pixel comparison."""
+        if self.tape and self.pass_index is not None:
+            x, y = self.m.pointer()
+            self.input_rows.append({"ev": "picture", "pass": self.pass_index, "frame": self.m.frame(), "name": name, "x": x, "y": y})
 
     def _staff_value(self, stop: dict) -> None:
         regs = self.m.regs()
@@ -325,7 +428,7 @@ class Capture:
         def jsonl(name: str, rows: list[dict]) -> None:
             (self.out / name).write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
 
-        summary = {**info, "snapshots": self.files, "passTops": [{"pass": p["pass"], "frame": p["frame"]} for p in self.passes]}
+        summary = {**info, "snapshots": self.files, "stagingWrites": self.stager.writes, "passTops": [{"pass": p["pass"], "frame": p["frame"]} for p in self.passes]}
         if self.tape:
             jsonl("rng-tape-seg2.jsonl", self.events)  # production comparator name: rng/top/snap rows
             hexed = lambda v: f"${v:08X}"
@@ -369,7 +472,7 @@ class Capture:
 
 
 # ---- steps --------------------------------------------------------------------------------------------------------------------
-_STEP = re.compile(r"^(snap|file|invasion|pass|date|seconds|after|pc|move|click|rclick|press|release|cell|type|key|screenshot|native)(?::(.*))?$", re.S)
+_STEP = re.compile(r"^(snap|file|invasion|pass|date|seconds|after|pc|move|click|rclick|press|release|cell|type|key|screenshot|native|poke|tank|ship|pin|gun|spawn|wave|over|window|launcher|invention)(?::(.*))?$", re.S)
 _LABEL = re.compile(r"^[A-Za-z0-9_.-]+$")
 
 
@@ -401,6 +504,28 @@ def parse_step(text: str):
             if arg not in ("left", "right"):
                 raise ValueError("expected left or right")
             return kind, arg
+        if kind == "poke":
+            where, _, reason = arg.partition("@")
+            addr, _, data = where.partition("=")
+            if not reason.strip() or not data:
+                raise ValueError("expected ADDR=HEX@REASON")
+            return kind, (int(addr.lstrip("$"), 16), bytes.fromhex(data), reason.strip())
+        if kind == "window":
+            if arg not in WINDOW_KINDS:
+                raise ValueError(f"expected one of {', '.join(WINDOW_KINDS)}")
+            return kind, arg
+        if kind == "over":
+            what, _, slot = arg.partition(",")
+            if what not in ("tank", "ship"):
+                raise ValueError("expected tank,SLOT or ship,SLOT")
+            return kind, (what, int(slot))
+        if kind in ("tank", "ship", "pin", "gun", "launcher", "invention", "spawn", "wave"):
+            letters = {"gun": ("A", "B"), "launcher": ("S", "L")}.get(kind, ())
+            values = tuple(v if v in letters else int(v) for v in arg.split(","))
+            low, high = {"tank": (2, 3), "ship": (3, 4), "pin": (3, 3), "gun": (3, 3), "launcher": (3, 3), "invention": (1, 1), "spawn": (5, 5), "wave": (1, 1)}[kind]
+            if not low <= len(values) <= high:
+                raise ValueError(f"expected {low} to {high} numbers")
+            return kind, values
         if kind in ("move", "click", "rclick", "cell"):
             if arg is None:
                 return kind, None
@@ -411,6 +536,9 @@ def parse_step(text: str):
         return kind, arg.replace("\\n", "\n")
     except ValueError as e:
         raise HarnessError(f"step {text!r}: {e}") from e
+
+
+DIRECTIONS = ((0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1))  # unit record +5
 
 
 def pick_cell(px: int, py: int) -> tuple[int, int] | None:
@@ -477,13 +605,45 @@ def run_step(capture: Capture, step, pc_limit: float) -> None:
         if not (0 <= vx < 8 and 0 <= vy < 8):
             raise HarnessError(f"cell {arg} is outside the view at ({m.word(0x144E4)}, {m.word(0x144E6)})")
         m.move_pointer(*cell_point(vx, vy), tolerance=2)
+    elif kind == "over":
+        what, slot = arg
+        at = (staging.TANKS if what == "tank" else staging.SHIPS) + slot * staging.RECORD
+        for _ in range(6):
+            if m.byte(at) == 0:
+                raise HarnessError(f"{what} slot {slot} is empty")
+            aim = (m.byte(at + 1), m.byte(at + 2))
+            if m.word(at + 6):  # moving: aim at the next cell and wait for the unit to enter it
+                dx, dy = DIRECTIONS[m.byte(at + 5) & 7]
+                aim = (aim[0] + dx, aim[1] + dy)
+            run_step(capture, ("cell", aim), pc_limit)
+            for _ in range(24):
+                if (m.byte(at + 1), m.byte(at + 2)) == aim or not m.word(at + 6):
+                    break
+                capture.to_pass(capture.next_pass())
+            if (m.byte(at + 1), m.byte(at + 2)) == aim:
+                break
+        else:
+            raise HarnessError(f"{what} slot {slot} kept moving away from the pointer")
+        log(f"pointer over {what} slot {slot} at {aim}")
+    elif kind == "window":
+        opened = next((r for r in reversed(capture.input_rows) if r["ev"] in ("screen-open", "screen-exit")), None)
+        if opened is None or opened["ev"] != "screen-open" or opened["kind"] != arg:
+            raise HarnessError(f"the {arg} window is not open")
     elif kind == "type":
         capture.typed(arg)
         m.type_text(arg)
     elif kind == "key":
         m.call("input.key", {"rawkey": arg, "action": "press", "hold_ms": 100})
         m.run_for(0.5)
+    elif kind == "poke":
+        capture.stager.write(*arg)
+    elif kind in ("tank", "ship", "pin", "gun", "launcher", "invention", "spawn", "wave"):
+        getattr(capture.stager, kind)(*arg)
     elif kind in ("screenshot", "native"):
+        if kind == "native":
+            if capture._window is not None:
+                m.run_for(0.6)  # the window is drawn into the hidden bitmap and swapped in some frames after the click
+            capture.picture(arg)
         log(f"screenshot: {m.screenshot(capture.out / 'screens' / f'{arg}.png', native=kind == 'native')}")
 
 
@@ -492,8 +652,9 @@ def main(argv: list[str] | None = None) -> int:
                                      epilog=__doc__.split("\n\n", 2)[2], formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("steps", nargs="+", help="steps, run in order (see below)")
     parser.add_argument("--name", default="capture", help="run folder suffix")
-    parser.add_argument("--from", dest="start", choices=("tutorial", "disk-menu", "state"), default="tutorial",
+    parser.add_argument("--from", dest="start", choices=("tutorial", "scenario", "disk-menu", "state"), default="tutorial",
                         help="where the steps begin (default: first map pass of the tutorial)")
+    parser.add_argument("--scenario", type=int, help="with --from scenario: row of the original's scenario list, 0..9")
     parser.add_argument("--state", help="with --from state: a Copperline save state made by this harness (same machine and inputs)")
     parser.add_argument("--save-state", action="store_true", help="also save the machine state after the last step (end.clstate)")
     parser.add_argument("--tape", action="store_true", help="record random draws, TOD gate reads and raster reads")
@@ -504,6 +665,8 @@ def main(argv: list[str] | None = None) -> int:
         steps = [parse_step(s) for s in args.steps]
         if (args.start == "state") != bool(args.state):
             raise HarnessError("--from state and --state go together")
+        if (args.start == "scenario") != (args.scenario is not None) or args.scenario not in (None, *range(10)):
+            raise HarnessError("--from scenario needs --scenario 0..9")
         started = time.monotonic()
         paths = boot.paths_from_args(args)
         staged = boot.prepare(paths, boot.machine_from_args(args))
@@ -520,13 +683,16 @@ def main(argv: list[str] | None = None) -> int:
             if args.start == "state":
                 m.load_state(state)
             capture = None
-            info = {"tool": "tools/copperline/snapshot.py", "from": args.start, "steps": args.steps, "machine": staged["machine"],
+            info = {"tool": "tools/copperline/snapshot.py", "from": args.start, "scenario": args.scenario, "steps": args.steps, "machine": staged["machine"],
                     "cacheKey": staged["key"], "freshBoot": bool(args.fresh_boot)}
             try:
                 if args.start == "tutorial":
                     # Armed before the click, so draws made while the map is set up are on the tape too.
                     capture = Capture(m, run_dir, tape=args.tape)
                     boot.start_tutorial(m, shots)
+                elif args.start == "scenario":
+                    capture = Capture(m, run_dir, tape=args.tape)
+                    boot.start_scenario(m, args.scenario, shots)
                 else:
                     capture = Capture(m, run_dir, tape=args.tape)
                 for text, step in zip(args.steps, steps):

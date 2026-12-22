@@ -18,9 +18,10 @@ if (!fs.existsSync(disk1Path) || !fs.existsSync(disk2Path)) {
 const { readScenarioRecords, loadMap } = await import("../dist/data/scenario.js");
 const { GameState, A } = await import("../dist/game/state.js");
 const { World } = await import("../dist/game/world.js");
-const { Sim } = await import("../dist/game/sim.js");
+const { Sim, SYS } = await import("../dist/game/sim.js");
 const { createRng } = await import("../dist/game/sim-math.js");
 const { GameStrings } = await import("../dist/data/gamestrings.js");
+const { COLOR } = await import("../dist/data/gamefont.js");
 const { Screen } = await import("../dist/gfx/screen.js");
 const { createScreen } = await import("../dist/game/screens/index.js");
 const { Ui } = await import("../dist/game/screens/ui.js");
@@ -199,6 +200,29 @@ check("staffing: rows above the spacer shift", poolOfRow(5) === 5 && poolOfRow(7
   check("trade: button 9 closes", clickButton(scene, 9) === "close");
 }
 {
+  const { state, ctx } = fresh();
+  state.setLong(A.money, 200000);
+  // The prompt (label 57 of the list at $EED6, or the entry's prompt) drawn in one colour, compared pixel by pixel.
+  const at = ui.readLabels(0xeed6).find((l) => l.index === 57);
+  const shows = (scene, index, color) => {
+    const screen = new Screen();
+    const only = new Screen();
+    scene.draw(screen);
+    ui.str(only, index, at.x, at.y, color);
+    return only.pixels.some((p) => p !== 0) && only.pixels.every((p, i) => p === 0 || screen.pixels[i] === p);
+  };
+  const scene = createScreen("trade", ctx);
+  scene.update(input);
+  check("trade: prompt in the text colour before the first entry", shows(scene, 57, COLOR.text) && !shows(scene, 57, COLOR.highlight));
+  click(scene, 165, rowY(0x36, 2));
+  check("trade: entry prompt highlighted", shows(scene, 58, COLOR.highlight));
+  type(scene, "40");
+  check("trade: prompt stays highlighted after the entry", shows(scene, 57, COLOR.highlight));
+  const again = createScreen("trade", ctx);
+  again.update(input);
+  check("trade: reopened window starts with the text colour", shows(again, 57, COLOR.text));
+}
+{
   const { state } = fresh();
   state.setLong(A.money, 100);
   addToGrant(state, false, 1000);
@@ -274,13 +298,59 @@ check("staffing: rows above the spacer shift", poolOfRow(5) === 5 && poolOfRow(7
   clickButton(scene, 0); // sell with no demand/stock: refused, nothing changes
   check("market: refusals change nothing", state.signedLong(A.money) === money && (state.byte(0x144c2) & 2) === 0);
 }
+{
+  // $D326: every refusal is on the lower line, the upper one is empty.
+  const refusal = (setup, button, quantity) => {
+    const { state, ctx } = fresh();
+    state.setWord(0x133f8, 1);
+    for (const at of [0x13152 + 4, 0x1314e + 8, 0x1443a + 8, 0x14452 + 8]) state.setLong(at, 0);
+    setup(state);
+    const scene = createScreen("market", ctx);
+    scene.update(input);
+    clickButton(scene, 4);
+    clickButton(scene, button);
+    if (quantity) type(scene, quantity);
+    return scene.lines;
+  };
+  const lower = (lines, index) => lines[0].length === 0 && String(lines[1]) === String(strings.get(index));
+  check("market: no supply refusal on the lower line", lower(refusal(() => {}, 1), 169));
+  check("market: no demand refusal on the lower line", lower(refusal(() => {}, 0), 177));
+  check("market: no stock to sell refusal on the lower line", lower(refusal((s) => s.setLong(0x14452 + 8, 5), 0), 168));
+  check("market: no stock to dump refusal on the lower line", lower(refusal(() => {}, 8), 168));
+  check("market: no money refusal on the lower line", lower(refusal((s) => { s.setLong(0x1443a + 8, 50); s.setLong(A.money, 0); }, 1, "7"), 176));
+}
+
+{
+  // $D33C: the numbers are redrawn at $D182, after the 76 VBL result hold; until then the window shows those from before the deal.
+  const { state, ctx } = fresh();
+  state.setWord(0x133f8, 1);
+  for (const at of [0x13152 + 4, 0x1314e + 8]) state.setLong(at, 10);
+  state.setLong(0x14452 + 8, 20);
+  const scene = createScreen("market", ctx);
+  scene.update(input);
+  clickButton(scene, 4);
+  const numbers = () => {
+    const s = new Screen();
+    scene.draw(s);
+    return s.pixels.slice(0, 135 * 320).join(); // above the two message lines
+  };
+  const before = numbers();
+  clickButton(scene, 0);
+  type(scene, "4");
+  const sold = state.long(0x13152 + 4) === 6;
+  const held = numbers();
+  frames(scene, 75);
+  const last = numbers();
+  frames(scene, 1);
+  check("market: the old numbers stay during the result hold and change after it", sold && held === before && last === before && numbers() !== before);
+}
 
 // --- intelligence -----------------------------------------------------------------------------------------
 check("intel level thresholds", intelLevel(0) === 0 && intelLevel(1) === 1 && intelLevel(4999) === 1 && intelLevel(5000) === 2 && intelLevel(20000) === 3);
 {
   const { state, ctx } = fresh();
   const money = state.signedLong(A.money);
-  fundIntelligence(state, 6000);
+  fundIntelligence(state, 6000, 0);
   check("intel: funding moves money and sets the level", state.long(0x1446a) === 6000 && state.signedLong(A.money) === money - 6000 && state.byte(0x144ca) === 2);
   const scene = createScreen("intel", ctx);
   scene.update(input);
@@ -289,6 +359,31 @@ check("intel level thresholds", intelLevel(0) === 0 && intelLevel(1) === 1 && in
   check("intel screen: typed amount is added", state.long(0x1446a) === 6500);
   click(scene, 100, 60); // outside the grant row
   check("intel screen: other clicks are ignored", state.long(0x1446a) === 6500);
+}
+{
+  // $AD70 returns at once while $156AA bit 2 is set (tutorial): the grant is paid, the level stays.
+  const { state, sim, ctx } = fresh();
+  sim.sysFlags |= SYS.noUnitBonus;
+  const money = state.signedLong(A.money);
+  const level = state.byte(0x144ca);
+  const scene = createScreen("intel", ctx);
+  scene.update(input);
+  click(scene, 100, 32);
+  type(scene, "900");
+  check("intel: in the tutorial a grant is paid but the level is unchanged", level === 0 && state.long(0x1446a) === 900 && state.signedLong(A.money) === money - 900 && state.byte(0x144ca) === 0);
+}
+{
+  // $E3A2 draws the buttons, $E3A8 the picture window $F100 over them.
+  const { ctx } = fresh();
+  const scene = createScreen("intel", ctx);
+  const drawn = new Screen();
+  scene.draw(drawn);
+  const win = ui.readWindow(0xf100);
+  const only = new Screen();
+  ui.frame(only, win);
+  let same = true;
+  for (let y = win.y; y < win.y + 8 * win.h; y++) for (let x = win.x; x < win.x + 8 * win.w; x++) if (drawn.pixels[y * 320 + x] !== only.pixels[y * 320 + x]) same = false;
+  check("intel: the empty picture window covers the buttons", same);
 }
 
 // --- button sound ($5756/$5948 request SFX id 4 on the press; $57FA/$59C8 release are silent) ----------

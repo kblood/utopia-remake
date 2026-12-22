@@ -2,6 +2,7 @@
 
 import { COLOR, wrapText } from "../../data/gamefont.js";
 import type { Screen } from "../../gfx/screen.js";
+import { SYS } from "../sim.js";
 import { A, type GameState } from "../state.js";
 import { PanelScene } from "./panel.js";
 import type { IntelligenceAssets, ScreenContext } from "./types.js";
@@ -19,7 +20,11 @@ const REPORT_FLAGS = 0x1447c;
 const REPORT_TABLE = 0x13ee6;
 const REPORT_STRIDE = 0x2a;
 const REPORT_SLOTS = 16;
-const REPORT_TYPES = 6;
+/**
+ * The order `$E320`-`$E360` scans the categories in: 6 (new) down to 1 (about to expire), then $FF, the mark `$AE02` leaves on an
+ * expired report that can come back. 0 is no report; `$FE` ends the scan.
+ */
+const REPORT_CATEGORIES = [6, 5, 4, 3, 2, 1, 0xff];
 const PORTRAIT_BYTES = 8 * 64 * 5;
 
 type ReportLine = number[];
@@ -57,35 +62,34 @@ function reportText(table: Uint8Array, index: number): number[] {
   return bytes;
 }
 
-function reportLines(state: GameState, strings: ScreenContext["strings"], assets?: IntelligenceAssets): { lines: ReportLine[]; portrait: number } {
+/** The report slots in the order the window shows them, one per page: newest first, higher slots first within a category. */
+export function reportPages(state: GameState): number[] {
+  const pages: number[] = [];
+  for (const category of REPORT_CATEGORIES) {
+    for (let slot = REPORT_SLOTS - 1; slot >= 0; slot--) if (state.byte(REPORT_FLAGS + slot * 2) === category) pages.push(slot);
+  }
+  return pages.length > 0 ? pages : [0]; // $E366: slot 0, empty, when nothing matched
+}
+
+function reportLines(state: GameState, strings: ScreenContext["strings"], selected: number, assets?: IntelligenceAssets): { lines: ReportLine[]; portrait: number } {
   const lines: ReportLine[] = [];
   const sourceLevel = state.byte(INTEL.level);
   if (sourceLevel === 0) return { lines, portrait: 0 };
   const level = Math.min(3, sourceLevel);
-  // $E324 checks categories 6..1, and within each category scans event slots 15..0.
-  // The screen is redrawn for each match without waiting; the final match stays visible.
-  let selected = 0; // $E366 falls back to slot 0 when nothing matched.
-  found: {
-  for (let category = 1; category <= REPORT_TYPES; category++) {
-    for (let slot = 0; slot < REPORT_SLOTS; slot++) {
-      if (state.byte(REPORT_FLAGS + slot * 2) === category) {
-        selected = slot;
-        break found;
-      }
-    }
-  }
-  }
   if (state.byte(REPORT_FLAGS + selected * 2) === 0) return { lines, portrait: 0 };
 
   const base = REPORT_TABLE + selected * REPORT_STRIDE;
   const record = base + 4 + (level - 1) * 12;
+  // $E57E-$E60A: each group of three ends at its first zero.
   for (let i = 0; i < 3; i++) {
     const textIndex = state.word(record + i * 2);
-    if (textIndex !== 0) lines.push(reportGameString(state, strings, textIndex));
+    if (textIndex === 0) break;
+    lines.push(reportGameString(state, strings, textIndex));
   }
   if (assets) for (let i = 0; i < 3; i++) {
     const textIndex = state.word(record + 6 + i * 2);
-    if (textIndex !== 0) lines.push(reportText(assets.text, textIndex));
+    if (textIndex === 0) break;
+    lines.push(reportText(assets.text, textIndex));
   }
   return { lines, portrait: state.byte(base + 0x28) };
 }
@@ -98,17 +102,20 @@ export function intelLevel(grant: number): number {
   return 3;
 }
 
-// $E4D6-$E52C: move money into the intelligence grant (never more than the colony has).
-export function fundIntelligence(state: GameState, amount: number): void {
+// $E4D6-$E52C: move money into the intelligence grant (never more than the colony has). `$AD70` then leaves the level alone
+// while `$156AA` bit 2 is set (tutorial): the money is paid, the level is not raised.
+export function fundIntelligence(state: GameState, amount: number, sysFlags: number): void {
   const money = state.signedLong(A.money);
   const paid = Math.min(amount, money);
   state.setLong(INTEL.grant, (state.long(INTEL.grant) + paid) >>> 0);
   state.setLong(A.money, (money - paid) >>> 0);
-  state.setByte(INTEL.level, intelLevel(state.long(INTEL.grant)));
+  if ((sysFlags & SYS.noUnitBonus) === 0) state.setByte(INTEL.level, intelLevel(state.long(INTEL.grant)));
 }
 
 export class IntelScreen extends PanelScene {
   private entry: NumberEntry | null = null;
+  // The reports still to show; the first one is on screen. The game stands still while the window is open, so the list cannot change.
+  private readonly pages: number[] = reportPages(this.state);
 
   constructor(ctx: ScreenContext, ui?: Ui) {
     super(ctx, (ui ?? new Ui(ctx.disk, ctx.strings)).readWindow(0xf110), 0xf118, ui);
@@ -118,8 +125,13 @@ export class IntelScreen extends PanelScene {
     return this.entry !== null;
   }
 
-  // Buttons 8 and 9 leave; the others do nothing here.
+  // Button 9 leaves ($E348). Button 8 ends this report's own input loop ($E486): the scan goes on to the next report, and the window
+  // closes after the last one. The others do nothing here.
   protected override onButton(index: number): "running" | "close" {
+    if (index === 8 && this.pages.length > 1) {
+      this.pages.shift();
+      return "running";
+    }
     return index >= 8 ? "close" : "running";
   }
 
@@ -141,22 +153,23 @@ export class IntelScreen extends PanelScene {
     if (!entry) return false;
     entry.feed(keys);
     if (entry.done !== null) {
-      fundIntelligence(this.state, entry.done);
+      fundIntelligence(this.state, entry.done, this.ctx.sim.sysFlags);
       this.entry = null;
     }
     return true;
   }
 
   protected drawContent(screen: Screen): void {
+    this.labels(screen, this.ui.readLabels(0xf144), COLOR.text);
+  }
+
+  // $E3A8-$E45E, after the buttons ($E3A2): the picture window $F100 lies over the upper buttons, then the report, then the
+  // level and the two numbers. `$539E` / `$52A8` first repaint the background there, which cuts the ends of the labels.
+  protected override drawOverButtons(screen: Screen): void {
     const s = this.state;
     const ui = this.ui;
-    // The small window on the right ($F100) holds the report picture in the original.
     ui.frame(screen, ui.readWindow(0xf100));
-    this.labels(screen, ui.readLabels(0xf144), COLOR.text);
-    ui.str(screen, LEVEL_STRING + s.byte(INTEL.level), 0x66, 0x14, COLOR.highlight);
-    ui.numbers(screen, [s.long(INTEL.grant)], 0x58, 0x1d, 6);
-    ui.numbers(screen, [Math.min(s.signedLong(A.money), 999999)], 0xb2, 0x1d, 6);
-    const reports = reportLines(s, this.ctx.strings, this.ctx.intelligence);
+    const reports = reportLines(s, this.ctx.strings, this.pages[0], this.ctx.intelligence);
     const portraitAt = (reports.portrait - 1) * PORTRAIT_BYTES;
     if (reports.portrait > 0 && this.ctx.intelligence && portraitAt + PORTRAIT_BYTES <= this.ctx.intelligence.portraits.length) {
       drawPlanar(screen, this.ctx.intelligence.portraits, portraitAt, 8 * 64, 8, 64, 248, 10);
@@ -171,6 +184,12 @@ export class IntelScreen extends PanelScene {
       usedRows += wrapped.lines;
       y += wrapped.lines * 9;
     }
+    ui.erase(screen, 0x66, 0x14, 17);
+    ui.str(screen, LEVEL_STRING + s.byte(INTEL.level), 0x66, 0x14, COLOR.highlight);
+    ui.erase(screen, 0x58, 0x1d, 4, 8);
+    ui.numbers(screen, [s.long(INTEL.grant)], 0x58, 0x1d, 6);
+    ui.erase(screen, 0xb2, 0x1d, 4, 8);
+    ui.numbers(screen, [Math.min(s.signedLong(A.money), 999999)], 0xb2, 0x1d, 6);
     this.entry?.draw(ui, screen);
   }
 }

@@ -320,6 +320,21 @@ const COUNTER = 0x1346a;
       offered && !req.scene.objects.units.units.includes(req.unit) && req.scene.objects.pool.count === 0 && req.sounds.length === 0 &&
       req.state.word(0x1429c) < 20 && req.state.long(0x14294) > lost0, `offered=${offered} effects=${req.scene.objects.pool.count} sounds=${req.sounds.length}`);
 
+    // With a stale bit-5 mark `$4732` blasts before the cell is released (`$4692` order), and the blast leaves A6 pointing elsewhere:
+    // the occupied bit of the tank's cell stays set, as for a tank killed in combat.
+    const bitAfter = (mark) => {
+      const env = setup();
+      const at = env.unit.y * 100 + env.unit.x;
+      const had = (env.scene.world.cells[at] & 0x4000) !== 0;
+      env.sim.blastMark = mark;
+      env.sim.eventTankRequisition(100);
+      env.sim.resolveOffer(true);
+      return { had, stays: (env.scene.world.cells[at] & 0x4000) !== 0, effects: env.scene.objects.pool.count, sounds: env.sounds.length, gone: !env.scene.objects.units.units.includes(env.unit) };
+    };
+    const stale = bitAfter(true), plain = bitAfter(false);
+    check("tank requisition with a stale blast mark: one blast, and the tank's cell keeps its occupied bit", stale.had && stale.gone && stale.effects === 1 && stale.sounds === 1 && stale.stays, JSON.stringify(stale));
+    check("tank requisition without a mark: the occupied bit is released", plain.had && plain.gone && plain.effects === 0 && !plain.stays, JSON.stringify(plain));
+
     const full = setup();
     fillPool(full.scene);
     full.sim.eventTankRequisition(100);

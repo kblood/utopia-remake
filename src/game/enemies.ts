@@ -62,6 +62,9 @@ export const FLAG_AIR = 2;
 export const FLAG_OWN = 4;
 export const FLAG_SHIP = 8;
 const LAND_CELL_BLOCK = 0x5000; // $41DA: a ship cannot land on a blocked or occupied cell
+const LANDING_FLAG_PTR = 0x1424c; // $41DA -> $43BC: flag-byte pointer of the landing cell, one pair for all ships
+const LANDING_MAP_PTR = 0x14250; // and its map-word pointer
+const MAP_WORDS = 0x3f256; // map word of cell (0, 0)
 const TILE_ACID = 0x61; // enemy ground units standing on it take damage ($11ECA)
 const TILE_PAD = 0x48; // launch pad tile
 const GUN_A = 0x1f;
@@ -442,6 +445,14 @@ function occupied(slots: readonly (Enemy | null)[]): Enemy[] {
   return slots.filter((e): e is Enemy => e !== null);
 }
 
+/** One enemy, ship or missile record as something to draw, tagged with its original draw-list source. */
+export function enemyDrawable(kind: "ship" | "ground" | "air", r: Enemy | FleetRecord): Drawable {
+  const d: Drawable = { type: r.type, x: r.x, y: r.y, dx: r.dx, dy: r.dy, frame: r.dir, ref: r, kind };
+  if (kind === "ground") d.anim = (r as Enemy).anim;
+  else d.lift = Math.max(0, r.lift);
+  return d;
+}
+
 export class EnemySystem {
   /**
    * Stable fixed slots: 60 ground / 30 air, null = free ($3A146 / $39E3A type byte 0). A freed slot never shifts
@@ -478,7 +489,7 @@ export class EnemySystem {
   private readonly crushEnv: StepEnv;
 
   constructor(
-    private readonly sim: Sim,
+    readonly sim: Sim,
     private readonly units: UnitSystem,
     private readonly tables: CombatTables,
     private hooks: EnemyHooks = {},
@@ -519,7 +530,9 @@ export class EnemySystem {
       // $1228A: the building is destroyed (jsr $7124, $12332) after the next cell got its occupancy bit and before the
       // old cell's marks, the reservation pointer, the recent directions, the direction and the velocity change.
       claimed: (_u, x, y, word) => {
-        if (word & ACTIVE) this.sim.bomb(x, y);
+        if (!(word & ACTIVE)) return;
+        this.setBombCell(x, y);
+        this.sim.bomb(x, y);
       },
       // $1231A: only +B becomes $FF; +C, the velocity, the direction and the pixel offset stay.
       arrive: (u) => {
@@ -869,26 +882,28 @@ export class EnemySystem {
     else this.destroyGround(e, explosion);
   }
 
-  // $4692: an own tank is destroyed: counts, the lost-units statistic and -50 morale.
+  // $4692: an own tank is destroyed: counts, the lost-units statistic and -50 morale. $4732 blasts before $46B8 clears the
+  // occupied bit through A6, so a blast that clobbered A6 leaves the bit set, as in destroyGround (enemies.md section 6).
   destroyTank(u: Unit, explosion = true): void {
     if (!this.units.units.includes(u)) return;
-    this.units.remove(u);
+    this.units.vacate(u);
     const s = this.s;
     s.setWord(0x1429c, Math.max(0, s.word(0x1429c) - 1));
     const addr = u.type === 9 ? 0x14254 : 0x14258;
     s.setLong(addr, Math.max(0, s.long(addr) - 1));
     s.setLong(LOST, s.long(LOST) + 1);
+    this.units.release(u, this.sim.takeBlastMark(explosion) && this.explode(u.x, u.y, 0, true));
     this.sim.applyMorale(-50);
-    if (this.sim.takeBlastMark(explosion)) this.explode(u.x, u.y, 0, true);
     this.dirty = true;
   }
 
   // $3C40: an own tank walked off the map: it joins the front fleet ($14274), -50 morale. The original's `$4692` for this
   // walk-off ends in `$4732` without a `bset`, so a stale mark (ship-control.md 5e) blasts at the tank's last cell here.
-  tankLeft(u: Unit): void {
+  // Returns whether that blast clobbered A6: UnitSystem then keeps the occupied bit of the tank's cell (UnitHooks.lost).
+  tankLeft(u: Unit): boolean {
     this.sim.aliens.sendToFront(u.type);
-    if (this.sim.takeBlastMark(false)) this.explode(u.x, u.y, 0, true);
     this.dirty = true;
+    return this.sim.takeBlastMark(false) && this.explode(u.x, u.y, 0, true);
   }
 
   // $46CC for the ships: counts, -100 morale (not for missiles), the reservation of the ship is released. `explosion` =
@@ -952,6 +967,13 @@ export class EnemySystem {
     }
   }
 
+  // The shared bomb-coordinate words, stored by every enemy bomb site before `$12332`: $12790 (attack), $11CE2 (bomber),
+  // $11A46 (kamikaze), $122A2 (crusher).
+  private setBombCell(x: number, y: number): void {
+    this.s.setWord(0x142ba, x);
+    this.s.setWord(0x142bc, y);
+  }
+
   // ---- enemy attack ($1266A) ----------------------------------------------------------------------------------
 
   // On the enemy tick an enemy looks at the 48 cells around it: an active building (one time in ten, then with
@@ -969,9 +991,7 @@ export class EnemySystem {
       if (this.cells[index] & ACTIVE && gate) {
         if (this.sim.roll(100) >= e.bombPct) return;
         e.waiting = true;
-        // `$12790` stores the selected cell in the shared bomb-coordinate words before `$12332`.
-        this.sim.state.setWord(0x142ba, cx);
-        this.sim.state.setWord(0x142bc, cy);
+        this.setBombCell(cx, cy);
         this.sim.bomb(cx, cy);
         return;
       }
@@ -999,25 +1019,38 @@ export class EnemySystem {
 
   // ---- the main-loop pass -------------------------------------------------------------------------------------
 
-  // One pass of $333A after the own tanks: ships, enemy ground units, enemy aircraft.
-  pass(clock: PassClock): void {
+  // One pass of $333A after the own tanks: ships, enemy ground units, enemy aircraft. `source` runs each of the three loops:
+  // the original writes the draw-list entries inside them, so the object layer lists a source right after its loop (objects.ts).
+  pass(clock: PassClock, source: (kind: "ship" | "ground" | "air", step: () => void) => void = (_kind, step) => step()): void {
     this.clock = clock;
+    source("ship", () => this.passShips(clock));
+    source("ground", () => this.passGround(clock));
+    source("air", () => this.passAir());
+    this.dirty = true;
+  }
+
+  private passShips(clock: PassClock): void {
     for (const ship of this.sim.fleet.ships) {
       this.shipStep(ship);
       if (isMissile(ship) || !this.sim.fleet.slots.includes(ship)) continue;
       const damage = this.s.byte(0x145a4 + ship.cls);
       if (damage !== 0 && clock.moveTick) this.fire(ship.x, ship.y, damage, () => {});
     }
+  }
+
+  private passGround(clock: PassClock): void {
     for (const g of this.ground) { // a snapshot in slot order; units destroyed during the pass are skipped below
       if (!this.isGround(g)) continue;
       if (g.waiting && !clock.enemyTick) continue;
       g.waiting = false;
       this.groundStep(g);
     }
+  }
+
+  private passAir(): void {
     for (const a of this.air) {
       if (this.isAir(a)) this.airStep(a);
     }
-    this.dirty = true;
   }
 
   // ---- enemy ground units ($1193E) ----------------------------------------------------------------------------
@@ -1171,6 +1204,7 @@ export class EnemySystem {
       const x = a.x;
       const y = a.y;
       this.destroyAir(a, false);
+      this.setBombCell(x, y);
       this.sim.bomb(x, y);
     } else {
       this.airMove(a);
@@ -1211,6 +1245,7 @@ export class EnemySystem {
       }
       return;
     }
+    this.setBombCell(a.x, a.y); // $11CE2: before the chance roll, so a bomb that is not dropped writes it too
     a.mode = 6;
     if (this.sim.roll(100) >= a.p14) return;
     this.sim.bomb(a.x, a.y);
@@ -1225,7 +1260,8 @@ export class EnemySystem {
       // inventing defaults for either is a bug (a missile without a target slot cannot run).
       if ("sourceRaw" in ship || isMissile(ship)) throw new Error("restored or missile record without its own ShipExtra");
       const landed = ship.lift === 0 && ship.mode === 0;
-      ex = { vx: 0, vy: 0, next: 0, turn: 2, rx: landed ? ship.x : -1, ry: landed ? ship.y : -1, targetSlot: null };
+      // $381E ($387E, a new landed ship) leaves +$11/+$12 at $FF; every order writes both before they are read.
+      ex = { vx: 0, vy: 0, next: landed ? 0xff : 0, turn: landed ? 0xff : 2, rx: landed ? ship.x : -1, ry: landed ? ship.y : -1, targetSlot: null };
       this.extras.set(ship, ex);
     }
     return ex;
@@ -1282,8 +1318,7 @@ export class EnemySystem {
     ex.turn = 2;
     ex.next = 0;
     if (ship.mode === 1 || ship.mode === 7) {
-      ship.mode = 8;
-      if (this.cells[ship.y * MAP_WIDTH + ship.x] & LAND_CELL_BLOCK) ship.mode = 1;
+      ship.mode = this.landingRefused(ship) ? 1 : 8;
       ship.dx = ship.dy = 0;
       ex.vx = ex.vy = 0;
     } else if (ship.mode === 2 || ship.mode === 3 || ship.mode === 6) {
@@ -1402,11 +1437,18 @@ export class EnemySystem {
     ship.dir = this.tables.turn[ship.dir * 8 + ex.turn];
   }
 
+  // $41DA: may the ship land on its cell? Stores the cell's flag / map-word pointers in the ONE global pair $1424C / $14250
+  // before the test, so a refused landing overwrites the pair too.
+  private landingRefused(ship: Ship): boolean {
+    this.s.setLong(LANDING_FLAG_PTR, cellFlagPointer(ship.x, ship.y));
+    this.s.setLong(LANDING_MAP_PTR, MAP_WORDS + 2 * cellFlagIndex(ship.x, ship.y)); // both planes have rows of 102 cells
+    return (this.cells[mapIndex(ship.x, ship.y)] & LAND_CELL_BLOCK) !== 0;
+  }
+
   // $42D8: start the descent; on a blocked or occupied cell the ship hovers instead.
   private startLanding(ship: Ship, ex: ShipExtra): void {
-    ship.mode = 8;
+    ship.mode = this.landingRefused(ship) ? 1 : 8;
     ex.turn = 2;
-    if (this.cells[ship.y * MAP_WIDTH + ship.x] & LAND_CELL_BLOCK) ship.mode = 1;
     ship.dx = ship.dy = 0;
     ex.vx = ex.vy = 0;
   }
@@ -1418,10 +1460,11 @@ export class EnemySystem {
     if (ship.mode === 4 && !(this.hooks.buildPad?.(ship.x, ship.y) ?? false)) this.startLanding(ship, ex);
   }
 
-  // $43BC-$4406: finish descent. The original restores the current map/flag pointers from $1424C, which $41DA
-  // captured from the ship's x/y when descent was accepted. A restored Disk.4 has no serialized copy of those
-  // transient pointers; mode 8 does not move x/y, so derive that same cell from the saved coordinates here.
-  // This also intentionally does not release the previously saved +$14 reservation: the original completion
+  // $43BC-$4406: finish descent. The cell comes from the shared pair $1424C / $14250, i.e. from the LAST $41DA call of any
+  // ship: with overlapping landings the first ship down marks the other ship's cell and keeps its own air mark (original
+  // behaviour, compared with a capture: ship-control.md 5c). The pair lies in save area B, so Disk.4 and native saves carry
+  // it. A state whose pair was never written (zero: native saves from before this port kept it) falls back to the ship's
+  // own cell. This also intentionally does not release the previously saved +$14 reservation: the original completion
   // writes the landing cell pointer to +$14 and clears/sets only the current cell's map/flag bits.
   private land(ship: Ship, ex: ShipExtra): void {
     ship.lift = 0;
@@ -1430,11 +1473,14 @@ export class EnemySystem {
     ex.next = 0;
     ex.vx = ex.vy = 0;
     ship.dx = ship.dy = 0;
-    const i = ship.y * MAP_WIDTH + ship.x;
+    const named = resolveCellFlagPointer(this.s.long(LANDING_FLAG_PTR));
+    const { x, y } = named.kind === "playable" ? named : ship;
+    const i = mapIndex(x, y);
+    const f = cellFlagIndex(x, y);
     this.cells[i] = (this.cells[i] & ~AIR_LAYER) | OCCUPIED;
-    this.flags[cellFlagIndex(ship.x, ship.y)] = (this.flags[cellFlagIndex(ship.x, ship.y)] & ~FLAG_SHIP) | FLAG_OWN;
-    ex.rx = ship.x;
-    ex.ry = ship.y;
+    this.flags[f] = (this.flags[f] & ~FLAG_SHIP) | FLAG_OWN;
+    ex.rx = x;
+    ex.ry = y;
     if (ship.fuel < 0x8000) ship.fuel = Math.max(0, ship.fuel - 4);
   }
 
@@ -1447,7 +1493,11 @@ export class EnemySystem {
         if (this.shipMove(ship, ex) >= 0) this.startLanding(ship, ex);
         break;
       case 3:
-        if (this.shipMove(ship, ex) === 0) ship.mode = 1; // arrived: hover
+        if (this.shipMove(ship, ex) === 0) { // arrived: $4308 -> $42EA hovers and clears +3, +4 and +6/+7
+          ship.mode = 1;
+          ship.dx = ship.dy = 0;
+          ex.vx = ex.vy = 0;
+        }
         break;
       case 4:
         if ((this.cells[ship.y * MAP_WIDTH + ship.x] & TILE_ID_MASK) === TILE_PAD) this.startLanding(ship, ex);
@@ -1523,7 +1573,7 @@ export class EnemySystem {
     missile.targetY = enemy.y;
     this.cells[mapIndex(from.x, from.y)] |= AIR_LAYER; // a missile flies: air mark on the launcher cell ($497E reservation)
     this.flags[cellFlagIndex(from.x, from.y)] |= FLAG_SHIP;
-    this.extras.set(missile, { vx: 0, vy: 0, next: 0, turn: 2, rx: from.x, ry: from.y, targetSlot: slot });
+    this.extras.set(missile, { vx: 0, vy: 0, next: 0xff, turn: 0xff, rx: from.x, ry: from.y, targetSlot: slot }); // +$11/+$12 = $FF ($381E); $4408 reads neither
     this.dirty = true;
     this.hooks.sound?.(SFX.LAUNCH); // $E1A2
     return true;
@@ -1728,9 +1778,9 @@ export class EnemySystem {
   drawables(): Drawable[] {
     if (!this.dirty) return this.cache;
     const out: Drawable[] = [];
-    for (const g of this.ground) out.push({ type: g.type, x: g.x, y: g.y, dx: g.dx, dy: g.dy, frame: g.dir, anim: g.anim, ref: g, kind: "ground" });
-    for (const a of this.air) out.push({ type: a.type, x: a.x, y: a.y, dx: a.dx, dy: a.dy, frame: a.dir, lift: Math.max(0, a.lift), ref: a, kind: "air" });
-    for (const p of this.sim.fleet.ships) out.push({ type: p.type, x: p.x, y: p.y, dx: p.dx, dy: p.dy, frame: p.dir, lift: Math.max(0, p.lift), ref: p, kind: "ship" });
+    for (const g of this.ground) out.push(enemyDrawable("ground", g));
+    for (const a of this.air) out.push(enemyDrawable("air", a));
+    for (const p of this.sim.fleet.ships) out.push(enemyDrawable("ship", p));
     this.cache = out;
     this.dirty = false;
     return out;

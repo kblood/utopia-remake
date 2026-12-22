@@ -22,6 +22,7 @@ const { GameState } = await import("../dist/game/state.js");
 const { World } = await import("../dist/game/world.js");
 const { Sim } = await import("../dist/game/sim.js");
 const { UnitSystem, NO_TARGET } = await import("../dist/game/units.js");
+const { cellFlagIndex } = await import("../dist/game/cell-flags.js");
 const { EnemySystem, SHIP_ORDER, MSG_NO_FUEL } = await import("../dist/game/enemies.js");
 const { Builder } = await import("../dist/game/build.js");
 const { pickObject, sortByDistance, orderGroup, stopUnit } = await import("../dist/game/orders.js");
@@ -54,7 +55,7 @@ function fresh() {
   const sim = new Sim(world, { rng: () => 0, onWeek: () => builder.weekly() });
   state.setByte(0x144c8, 0);
   state.setLong(V.money, 5_000_000);
-  const units = new UnitSystem(world.cells, () => 1, {});
+  const units = new UnitSystem(world.cells, () => 1, {}, world.cellFlags); // the production wiring: one flag array
   const enemies = new EnemySystem(sim, units, tables, {
     explode: () => {},
     sound: (id) => sounds.push(id),
@@ -121,7 +122,52 @@ function newShip(env, x, y, fuel = 100) {
   env.enemies.commandShip(ship, SHIP_ORDER.goHover, { x: x + 9, y: y + 6 });
   check("go and hover: takes off towards the pin", ship.mode === 7 && ship.targetX === x + 9 && ship.targetY === y + 6);
   env.run(400);
+  check("go and hover: the arrival clears the offsets and the velocity ($4308 -> $42EA)",
+    ship.dx === 0 && ship.dy === 0 && env.enemies.inspectShip(ship).vx === 0 && env.enemies.inspectShip(ship).vy === 0, JSON.stringify(env.enemies.inspectShip(ship)));
   check("go and hover: arrives and hovers over the pin", ship.x === x + 9 && ship.y === y + 6 && ship.mode === 1, `${ship.x},${ship.y} mode ${ship.mode}`);
+}
+// Overlapping landings: $41DA keeps the landing cell in one global pair ($1424C / $14250) and the touchdown $43BC marks
+// whatever cell it names. Matches the original's `staged-two-landings` capture (ship-control.md 5c).
+{
+  const env = fresh();
+  const { x, y } = freeArea(env.world);
+  const a = newShip(env, x + 2, y + 2), b = newShip(env, x + 6, y + 6);
+  const ia = (y + 2) * MAP_WIDTH + x + 2, ib = (y + 6) * MAP_WIDTH + x + 6;
+  const fa = cellFlagIndex(x + 2, y + 2), fb = cellFlagIndex(x + 6, y + 6);
+  const flags = env.world.cellFlags;
+  const marks = (i, f) => `${env.cells[i] & OCCUPIED ? "ground" : ""}${env.cells[i] & AIR ? "air" : ""}/${flags[f] & 12}`;
+  for (const s of [a, b]) env.enemies.commandShip(s, SHIP_ORDER.hover, null);
+  env.run(60);
+  env.enemies.commandShip(a, SHIP_ORDER.land, null);
+  check("landing: the accepted cell's flag and map pointers are stored in $1424C/$14250", env.state.long(0x1424c) === 0x3d3a6 + fa && env.state.long(0x14250) === 0x3f256 + 2 * fa);
+  env.run(4);
+  env.enemies.commandShip(b, SHIP_ORDER.land, null);
+  check("landing: a second landing overwrites the pair", env.state.long(0x1424c) === 0x3d3a6 + fb);
+  env.run(13); // a (17 passes from lift $22) is down, b is not
+  check("overlapping landings: the first ship down marks the OTHER ship's cell and its own cell keeps the air mark",
+    a.mode === 0 && b.mode === 8 && marks(ia, fa) === "air/8" && marks(ib, fb) === "ground/4", `${a.mode} ${b.mode} ${marks(ia, fa)} ${marks(ib, fb)}`);
+  const ra = env.enemies.inspectShip(a);
+  check("overlapping landings: its +$14 names the other cell, its x/y stay", ra.rx === x + 6 && ra.ry === y + 6 && a.x === x + 2 && a.y === y + 2);
+  env.run(4);
+  check("overlapping landings: the second ship lands on its own cell", b.mode === 0 && marks(ia, fa) === "air/8" && marks(ib, fb) === "ground/4");
+  // $4152 works on the ship's own x/y: taking off again repairs its marks and a lone landing puts them on its own cell.
+  env.enemies.commandShip(a, SHIP_ORDER.hover, null);
+  env.run(60);
+  env.enemies.commandShip(a, SHIP_ORDER.land, null);
+  env.run(17);
+  check("a lone landing afterwards uses the ship's own cell", a.mode === 0 && marks(ia, fa) === "ground/4", marks(ia, fa));
+}
+{
+  // A refused landing writes the pair too (the store comes before the test).
+  const env = fresh();
+  const { x, y } = freeArea(env.world);
+  const a = newShip(env, x + 2, y + 2), b = newShip(env, x + 6, y + 6);
+  for (const s of [a, b]) env.enemies.commandShip(s, SHIP_ORDER.hover, null);
+  env.run(60);
+  env.enemies.commandShip(a, SHIP_ORDER.land, null);
+  env.cells[(y + 6) * MAP_WIDTH + x + 6] |= OCCUPIED;
+  env.enemies.commandShip(b, SHIP_ORDER.land, null);
+  check("landing: a refused landing hovers but still overwrites $1424C", b.mode === 1 && a.mode === 8 && env.state.long(0x1424c) === 0x3d3a6 + cellFlagIndex(x + 6, y + 6));
 }
 {
   const env = fresh();

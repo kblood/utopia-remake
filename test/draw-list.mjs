@@ -434,6 +434,63 @@ const cell = (vx, vy) => ({ x: SX + vx, y: SY + vy });
   check("the pick list is not filtered by the blit's x clip (the entry is admitted)", clipped.pickables(SX, SY).length === 1 && clipped.pickables(SX, SY)[0].x === 256);
 }
 
+// ---- 8b. the list is built while the records are stepped ($333A), and the entry points at its slot ----------------------------------
+// Static trace: each loop steps a record and lists it at once; `$4732` clears a dead record's type and cell; `$377E` skips type 0 at
+// draw time; the neighbour offsets (`$6606`-`$6618`) are read then too. A spawn (`$1187C`) runs after the list is built.
+{
+  const enemy = (type, vx, vy, more = {}) => ({ type, ...cell(vx, vy), dx: 0, dy: 0, dir: 0, mode: 1, lift: 0, hp: 5, ...more });
+  // A stand-in enemy system with real slot arrays; `during[kind]` runs inside that source's step, as its record loop would.
+  const passLayer = (during, options = {}) => {
+    const { layer } = makeLayer(options);
+    const enemies = {
+      sim: { fleet: { slots: [null, null] } }, groundSlots: [null, null], airSlots: [null, null], drawables: () => [],
+      pass(_clock, source) { for (const kind of ["ship", "ground", "air"]) source(kind, () => during[kind]?.(layer, enemies)); },
+    };
+    layer.enemies = enemies;
+    return { layer, enemies };
+  };
+  const pass = (layer) => { layer.update({ x: SX, y: SY }); return layer.preparePassGate(SX, SY); };
+
+  const kill = passLayer({ air: (l) => { l.units.slots[0] = null; } });
+  kill.layer.units.spawn(9, SX + 7, SY + 7, 1);
+  kill.enemies.groundSlots[0] = enemy(22, 3, 3);
+  const gate = pass(kill.layer);
+  const s = fresh();
+  kill.layer.beginFrame(SX, SY, gate).drawAfterCell(s, 0, 0);
+  const s2 = fresh();
+  kill.layer.drawMap(s2, SX, SY);
+  check("a tank killed later in its pass keeps its entry: it counts ($142A0 = 2) and opens the gate for the enemy", kill.layer.passDrawCount === 2 && gate.open && px(s2, 3, 3) === COLOUR[22], `count ${kill.layer.passDrawCount} open ${gate.open}`);
+  check("...but nothing is blitted for it ($377E: type 0)", px(s2, 7, 7) === BG);
+  const after = pass(kill.layer);
+  check("the next pass no longer lists it", kill.layer.passDrawCount === 1 && !after.open);
+
+  const spawn = passLayer({});
+  spawn.layer.units.spawn(9, SX + 2, SY + 2, 1);
+  pass(spawn.layer);
+  spawn.enemies.airSlots[0] = enemy(25, 4, 4); // after the pass's list, as `$1187C`
+  check("an enemy that appears after the pass is not drawn or pickable yet", spawn.layer.pickables(SX, SY).length === 1 && spawn.layer.passDrawCount === 1);
+  pass(spawn.layer);
+  check("...the next pass lists it", spawn.layer.pickables(SX, SY).length === 2 && spawn.layer.passDrawCount === 2);
+
+  // A record that removed itself in its own step is listed with the cleared cell (0, 0): visible only when the window starts there.
+  const self = passLayer({ air: (_l, e) => { e.airSlots[0] = null; } });
+  self.enemies.airSlots[0] = enemy(25, 4, 4);
+  pass(self.layer);
+  const elsewhere = self.layer.passDrawCount;
+  self.enemies.airSlots[0] = enemy(25, 4, 4);
+  self.layer.update({ x: 0, y: 0 });
+  self.layer.preparePassGate(0, 0);
+  check("a record that removed itself in its own step is listed at cell (0, 0) only", elsewhere === 0 && self.layer.passDrawCount === 1 && self.layer.beginFrame(0, 0) !== null);
+
+  const dead = passLayer({ air: (_l, e) => { e.groundSlots[0] = null; } });
+  dead.layer.units.spawn(9, SX + 3, SY + 3, 1);
+  dead.enemies.groundSlots[0] = enemy(22, 2, 3);
+  pass(dead.layer);
+  check("the pick scan ($3F1E) still stops at the dead entry, and it is no target", pickObject(dead.layer, [], SX, SY, 114, 76, null) === null);
+  pass(dead.layer);
+  check("...until the next pass", pickObject(dead.layer, [], SX, SY, 114, 76, null)?.kind === "tank");
+}
+
 // ---- 9. renderer purity ---------------------------------------------------------------------------------------------------------------
 {
   const calls = [];

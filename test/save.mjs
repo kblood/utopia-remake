@@ -156,6 +156,7 @@ check("capture: enemy lists keep slot numbers, the freed ground slot 1 is null",
 check("capture: ship list has 40 slots, freed slot 1 is null, a missile is saved as such", S.ships.length === MAX_SHIPS && S.ships[1] === null && S.ships[0].kind === "ship" && S.ships.some((s) => s && s.kind === "missile"));
 const missileAt = S.ships.findIndex((s) => s && s.kind === "missile");
 check("capture: the launched missile is saved still climbing with the traced launch direction 8 ($49E8 moveq #8,d4)", S.ships[missileAt].dir === 8 && S.ships[missileAt].mode === 4);
+check("capture: a launched missile keeps the $FF of $381E in +$11/+$12", S.ships[missileAt].extra.next === 0xff && S.ships[missileAt].extra.turn === 0xff);
 check("capture: the missile keeps no class/fuel and follows enemy slot ground/2 by index (a reference, not a copy)", S.ships[missileAt].cls === null && S.ships[missileAt].fuel === null && S.ships[missileAt].extra.target.air === false && S.ships[missileAt].extra.target.index === 2);
 check("capture: a ship created after the last pass has no extra yet (lazy default is kept lazy)", S.ships.some((s) => s && s.kind === "ship" && s.extra === null) && S.ships[0].extra !== null);
 check("capture: legacy gun-countdown field and remembered launch target ($E904) are saved", typeof S.enemies.lastCountdown === "number" && S.enemies.lastTarget !== null && S.enemies.lastTarget.index === 2 && S.enemies.lastTarget.air === false);
@@ -342,6 +343,8 @@ check("restore: enemy and ship holes stay holes; the next spawn takes the first 
   bad("missile following ground slot 60", (c) => { c.ships[missileAt].extra.target = { air: false, index: 60 }; });
   bad("missile following air slot 30", (c) => { c.ships[missileAt].extra.target = { air: true, index: 30 }; });
   bad("missile without its target slot", (c) => { c.ships[missileAt].extra = null; });
+  bad("missile with turn byte 8", (c) => { c.ships[missileAt].extra.turn = 8; });
+  bad("flying ship with the unset turn byte $FF", (c) => { c.ships[0].extra = { ...c.ships[missileAt].extra, target: null, turn: 0xff }; c.ships[0].mode = 7; });
   bad("missile in mode 3", (c) => { c.ships[missileAt].mode = 3; });
   bad("ordinary ship that follows an enemy slot", (c) => { c.ships[0].extra.target = { air: false, index: 0 }; });
   bad("reservation cell with only one coordinate", (c) => { c.ships[0].extra.rx = -1; c.ships[0].extra.ry = 5; });
@@ -1088,7 +1091,7 @@ const haveData = fs.existsSync(disk1Path) && fs.existsSync(disk2Path);
 if (haveData) {
   const { GameStrings } = await import("../dist/data/gamestrings.js");
   const { Game } = await import("../dist/game/game.js");
-  const { DISK_BUTTON, DISK_MENU_BUTTONS } = await import("../dist/game/disk-menu.js");
+  const { DISK_BUTTON, DISK_MENU_BUTTONS, TUTORIAL_LOADED_FRAMES, TUTORIAL_LOADING_FRAMES } = await import("../dist/game/disk-menu.js");
   const disk1 = new Uint8Array(fs.readFileSync(disk1Path));
   const disk2 = new Uint8Array(fs.readFileSync(disk2Path));
   const strings = new GameStrings(disk1, 0);
@@ -1564,14 +1567,15 @@ if (haveData) {
     clickIcon(pick, DISK_BUTTON.exit);
     check("in-game scenario pick: EXIT enters the chosen scene and runs exactly one pass", pick.stage === "map" && pick.map === chosen && chosen.loop.passes === 1 && chosen.loop.immediatePassPending === false);
 
-    // (d) the in-game tutorial enters at once, and its immediate pass runs on that click
+    // (d) the in-game tutorial enters by itself after its loading prompts, and its immediate pass runs then
     const tut = newGame(0);
     settle(tut, 5);
     const tutOld = tut.map;
     tut.openMapDiskMenu();
     tut.update(idleInput);
     clickIcon(tut, DISK_BUTTON.tutorial);
-    check("in-game tutorial: the click enters the tutorial scene and runs exactly one pass", tut.stage === "map" && tut.map !== tutOld && tut.map.loop.passes === 1 && tut.map.loop.immediatePassPending === false);
+    for (let n = 0; n < TUTORIAL_LOADING_FRAMES + TUTORIAL_LOADED_FRAMES; n++) tut.update(idleInput); // `$80C8`: the loading prompts
+    check("in-game tutorial: the tutorial scene is entered and runs exactly one pass", tut.stage === "map" && tut.map !== tutOld && tut.map.loop.passes === 1 && tut.map.loop.immediatePassPending === false);
 
     // (e) a game over refuses the exit (`$802C` bit 3): the menu stays open and nothing is armed
     const over = newGame(0);

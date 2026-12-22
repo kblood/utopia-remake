@@ -13,7 +13,7 @@
 //       and prints its note (the floppy format itself is not modelled).
 //     4 music on/off `$1062`: no mode write, result line only; the list stays.
 //     5 EXIT `$802C`: `btst #3 $156AA` refuses while game over; otherwise it leaves the loop (no `$938D` write).
-//     6 tutorial `$80C8`: `move.b #3,$938D` (already 3), then `bra $802C`: the tutorial enters at once.
+//     6 tutorial `$80C8`: `move.b #3,$938D` (already 3), then `bra $802C`: the tutorial enters by itself.
 //     7 music select `$1006`: `bsr $82B8` (closes the list, erases the prompt), then prints `$190` and `move.b #4,$938D`.
 //     8 effects `$10BC`: no mode write, result line only; the list stays.
 // Checked here through the real Game.update path (mouse frames), with the list opened by icon 2 and a second press, as the user does it.
@@ -42,7 +42,7 @@ globalThis.localStorage = {
 
 const { GameStrings } = await import("../dist/data/gamestrings.js");
 const { Game } = await import("../dist/game/game.js");
-const { DISK_BUTTON, DISK_LIST_GEOMETRY, DISK_MENU_BUTTONS, NO_GAME_TO_SAVE_STRING, SAVE_DONE_STRING, SCENARIO_OPEN_STRING, SCENARIO_LOADED_STRING, SCENARIO_WAIT_STRING } = await import("../dist/game/disk-menu.js");
+const { DISK_BUTTON, DISK_LIST_GEOMETRY, DISK_MENU_BUTTONS, NO_GAME_TO_SAVE_STRING, SAVE_DONE_STRING, SCENARIO_OPEN_STRING, SCENARIO_LOADED_STRING, SCENARIO_WAIT_STRING, TUTORIAL_LOADED_FRAMES, TUTORIAL_LOADING_FRAMES } = await import("../dist/game/disk-menu.js");
 const { MENU_PANEL } = await import("../dist/game/menu.js");
 const { readSlot } = await import("../dist/game/save.js");
 const { SYS } = await import("../dist/game/sim.js");
@@ -325,10 +325,11 @@ iconClick(DISK_BUTTON.musicSelect);
 check("icon 7 without Music prints $197 and opens no list (the trace's 'no expansion memory' branch)", game.stage === "disk" && game.diskMenu.listKind === "closed" && info() === `0,${0x197}`, `info ${info()}`);
 check("icon 7 without Music still keeps the held scene and erases the prompt", game.heldScene?.index === 1 && prompt() === "0,0", `prompt ${prompt()}`);
 
-// ---- 7. Tutorial (icon 6, `$80C8`): ends in `$802C`, so it enters at once even with the list open ----------------------------
+// ---- 7. Tutorial (icon 6, `$80C8`): ends in `$802C`, so it enters by itself even with the list open ----------------------------
 listWithPick();
 iconClick(DISK_BUTTON.tutorial);
-check("icon 6 enters the tutorial at once (stage map, scenario 0, list and held scene gone)", game.stage === "map" && game.scenario === 0 && game.diskMenu === null && game.heldScene === null);
+for (let n = 0; n < TUTORIAL_LOADING_FRAMES + TUTORIAL_LOADED_FRAMES; n++) idle(); // `$80C8`: the loading prompts
+check("icon 6 enters the tutorial by itself (stage map, scenario 0, list and held scene gone)", game.stage === "map" && game.scenario === 0 && game.diskMenu === null && game.heldScene === null);
 check("the tutorial scene has its tutorial flag (`$156AA` bit 7 -> SYS.tutorialMode)", (game.map.sim.sysFlags & SYS.tutorialMode) !== 0, `flags ${game.map.sim.sysFlags}`);
 
 // ---- 8. Scenario (icon 2) with the list open: the wait prints $13B, the second press reopens the list with $13D ---------------

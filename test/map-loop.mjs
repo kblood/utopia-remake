@@ -43,6 +43,17 @@ function check(name, ok, detail = "") {
   let resumedAt = -1;
   for (let i = 2; i <= 4; i++) if (first.vbl()) resumedAt = i;
   check("the next scheduled pass follows four VBLs after the immediate pass", resumedAt === 4 && first.passes === 2);
+
+  for (const [cadence, delay, want] of [[4, 2, 2], [4, 1, 1], [5, 2, 2], [1, 2, 1]]) {
+    const back = new MainLoop(cadence);
+    back.resumeAfterVbls(delay);
+    // A save taken here holds the delay in the phase; the restored loop must run its pass at the same VBL.
+    const saved = new MainLoop(cadence);
+    const restored = saved.restoreState(back.vbls, back.passes, back.updatesIntoPass, back.immediatePassPending);
+    let at = 0, savedAt = 0;
+    for (let i = 1; i <= 8; i++) { if (back.vbl() && !at) at = i; if (saved.vbl() && !savedAt) savedAt = i; }
+    check(`menu return: cadence ${cadence}, delay ${delay} runs the pass at VBL ${want}, also after a save and restore`, restored && at === want && savedAt === want, `at ${at}, restored ${savedAt}`);
+  }
 }
 
 const disk1Path = path.join(root, "original", "utopia-whdload", "Disk.1");
@@ -613,6 +624,19 @@ if (!fs.existsSync(disk1Path) || !fs.existsSync(disk2Path)) {
       hook?.(gunA) === tiles[gunA - 1].rows - 1, `hook=${hook?.(gunA)} rows=${tiles[gunA - 1].rows}`);
   }
 
+  // ---- 5a. String 0 from the sim (the crime event's empty result, `$10CAC` -> `$5A8C`) goes to the log, not to the line ---------
+  {
+    const strings = new GameStrings(disk1, 0);
+    const m = new MapScene(disk1, loadTileSet(disk1, disk2, record).tiles, newWorld(), strings, { sprites });
+    const line = JSON.stringify(m.messages.inspect().lineFramesLeft);
+    m.sim.messages.push(0);
+    m.update({ leftButton: false, rightButton: false, pointerX: 0, pointerY: 0, keys: [] });
+    const words = (codes) => codes.filter((c) => c !== 0x20).join();
+    check("string 0 from the sim is a log entry with the build prompt's text; the message line is not started",
+      m.messages.logText.length > 0 && words(m.messages.logText.flat()) === words([...strings.get(0)]) && JSON.stringify(m.messages.inspect().lineFramesLeft) === line,
+      `log ${m.messages.logText.length} line ${m.messages.inspect().lineFramesLeft}`);
+  }
+
   // ---- 5. The mode icon in the scene: select tile $39 at (272, bottom row 52), drawn on the initial frame and every pass --------
   {
     // Controls.draw paints the icon over the restored overlay area. Outside the tile the box must equal the pristine picture
@@ -824,6 +848,32 @@ if (!fs.existsSync(disk1Path) || !fs.existsSync(disk2Path)) {
       check("unaffordable pick: nothing pending in the open menu", m.controls.menuVisible && m.controls.menuState.pending === null);
       modal(272, 139);
       check("build menu exit with nothing pending: the exit frame shows the select icon ($15EF0 -> $6B10)", !m.controls.menuVisible && m.controls.mode === "select" && iconMismatch(m, m.screen.pixels, 0x39) === 0, `mismatch=${iconMismatch(m, m.screen.pixels, 0x39)}`);
+    }
+    {
+      // The countdown between the menu's thaw ($B676) and the next pass top ($157BC). Original, Copperline 2026-12-22 (map-rendering.md
+      // "Build-menu exit"): 2 VBLs with a pending item, 1 with none; the exit's own VBL wait is still frozen.
+      const exitCount = (money, wanted, mode) => {
+        const m = fresh(build, money);
+        passWith(m, at(true, 272, 63));
+        passWith(m, at(false, 272, 63));
+        const modal = (x, y) => { m.update(at(true, x, y)); m.update(at(false, x, y)); };
+        modal(296, 139);
+        modal(25, 115);
+        m.world.state.setByte(A.frameCountdown, 60);
+        modal(272, 139);
+        const label = `build menu exit, ${mode} mode`;
+        check(`${label}: the exit update itself does not count`, !m.controls.menuVisible && m.controls.mode === mode && m.world.state.byte(A.frameCountdown) === 60);
+        const passes = m.loop.passes;
+        let updates = 0;
+        while (m.loop.passes === passes && updates < 10) { m.update(quiet); updates++; }
+        const count = m.world.state.byte(A.frameCountdown);
+        check(`${label}: the next pass comes after ${wanted} counted VBL(s)`, updates === wanted && count === 60 - wanted, `updates ${updates}, countdown ${count}`);
+        updates = 0;
+        while (m.loop.passes === passes + 1 && updates < 10) { m.update(quiet); updates++; }
+        check(`${label}: the pass after it follows at the normal cadence`, updates === m.loop.vblPerPass, `updates ${updates}`);
+      };
+      exitCount(500000, 2, "build");
+      exitCount(100, 1, "select");
     }
     {
       // Money refusal while placing (build.ts `place` -> `onBuildCancelled(true)` -> `$15EF0`): the press's frame shows select mode.

@@ -39,6 +39,8 @@ const OCCUPIED = 0x4000;
 const ACTIVE = 0x0400;
 const AIR = 0x2000;
 
+const mapIndexOf = (x, y) => y * MAP_WIDTH + x;
+
 // A world with the first scenario; `rng` fixes every roll (0 = every chance succeeds).
 function fresh({ fixed = 0, tod = fixed === null ? 0 : fixed, raster = 0 } = {}) {
   const state = new GameState(disk2, records[0].block);
@@ -262,7 +264,74 @@ check("dirToward matches the compass of $11B70", dirToward(5, 5, 5, 3) === 0 && 
   check("tank cell released", (env.cells[(y + 6) * MAP_WIDTH + x + 5] & OCCUPIED) === 0 && env.units.flags[cellFlagIndex(x + 5, y + 6)] === 0);
 }
 
+// $4692 -> $4732 -> $1237C: a blast that clobbers A6 loses the `bclr #6,(a6)` of $46B8, so a killed tank's cell keeps its
+// occupied bit; seen in the staged combat, guns and invasion captures (enemies.md section 6).
+for (const clobbers of [true, false]) {
+  const env = fresh();
+  env.explodeResult.value = clobbers;
+  const { x, y } = freeArea(env.world);
+  const tank = env.units.spawn(9, x + 5, y + 6, 0);
+  // Between two cells the reservation is the NEXT cell, not x/y: that is the cell whose marks are concerned.
+  const own = mapIndexOf(x + 5, y + 6), next = mapIndexOf(x + 6, y + 6);
+  env.units.order(tank, x + 9, y + 6);
+  env.units.step(tank);
+  const reserved = (env.cells[next] & OCCUPIED) !== 0 && (env.cells[own] & OCCUPIED) === 0;
+  env.enemies.destroyTank(tank);
+  check(`tank killed, blast ${clobbers ? "clobbers A6: the reserved cell keeps its occupied bit" : "leaves A6 alone: the occupied bit is cleared"}; the flag is freed`,
+    reserved && env.units.units.length === 0 && ((env.cells[next] & OCCUPIED) !== 0) === clobbers && (env.cells[own] & OCCUPIED) === 0 &&
+    env.units.flags[cellFlagIndex(x + 6, y + 6)] === 0 && env.state.long(0x14294) === 1 && env.morale.join() === "-50");
+}
+
+// The same path for a tank that walks off the map ($3C6E): no `bset`, so only a stale mark blasts.
+for (const [mark, clobbers] of [[true, true], [true, false], [false, true]]) {
+  const env = fresh();
+  env.explodeResult.value = clobbers;
+  let y = 2;
+  while (!env.units.cellFree(MAP_WIDTH - 1, y)) y++;
+  const tank = env.units.spawn(9, MAP_WIDTH - 1, y, 0);
+  env.units.order(tank, 120, y);
+  env.sim.blastMark = mark;
+  env.units.step(tank);
+  const keeps = mark && clobbers;
+  check(`tank walks off, stale mark ${mark}, clobber ${clobbers}: occupied bit ${keeps ? "stays" : "is cleared"}, flag freed, mark consumed`,
+    env.units.units.length === 0 && ((env.cells[mapIndexOf(MAP_WIDTH - 1, y)] & OCCUPIED) !== 0) === keeps &&
+    env.units.flags[cellFlagIndex(MAP_WIDTH - 1, y)] === 0 && env.sim.blastMark === false && env.state.long(0x14274) === 1);
+}
+
 // ---- aircraft -----------------------------------------------------------------------------------------------------
+
+// $11CE2 / $11A46 / $122A2: the other three bomb sites store the cell in $142BA/$142BC too.
+{
+  const words = (env) => `${env.state.word(0x142ba)},${env.state.word(0x142bc)}`;
+  const bomber = (chance, ammo) => {
+    const env = fresh({ fixed: 0 });
+    const { x, y } = freeArea(env.world);
+    env.cells[mapIndexOf(x + 6, y + 6)] |= ACTIVE;
+    const a = spawn(env, true, 25, x + 6, y + 6, 2, [0, 4, 0, 2, 0, ammo, chance, 0]);
+    Object.assign(a, { mode: 1, targetX: x + 6, targetY: y + 6 });
+    env.enemies.pass({ enemyTick: false, moveTick: false });
+    return { env, cell: `${x + 6},${y + 6}` };
+  };
+  const dropped = bomber(100, 3), kept = bomber(0, 3), empty = bomber(100, 0);
+  check("bomber: a dropped bomb leaves its cell in $142BA/$142BC", dropped.env.bombs.length === 1 && words(dropped.env) === dropped.cell, words(dropped.env));
+  check("bomber: the words are written before the chance roll, so a refused bomb writes them too", kept.env.bombs.length === 0 && words(kept.env) === kept.cell, words(kept.env));
+  check("bomber: out of bombs ($11D02) writes nothing", empty.env.bombs.length === 0 && words(empty.env) === "0,0", words(empty.env));
+
+  const k = fresh();
+  const at = freeArea(k.world);
+  const kami = spawn(k, true, 26, at.x + 4, at.y + 7, 3);
+  Object.assign(kami, { mode: 2, aux: 10, lift: 12 });
+  k.enemies.pass({ enemyTick: false, moveTick: false });
+  check("kamikaze: the hit leaves its cell in $142BA/$142BC", k.bombs.length === 1 && words(k) === `${at.x + 4},${at.y + 7}`, words(k));
+
+  const c = fresh();
+  const ca = freeArea(c.world);
+  const crusher = spawn(c, false, 24, ca.x + 4, ca.y + 4, 0, [24, 9, 0, 4, 1, 0x83, 1, 0]);
+  Object.assign(crusher, { mode: 1, targetX: ca.x + 8, targetY: ca.y + 4 });
+  c.cells[mapIndexOf(ca.x + 5, ca.y + 4)] |= ACTIVE | BLOCKED;
+  c.enemies.pass({ enemyTick: true, moveTick: false });
+  check("crusher: the building it walks into leaves its cell in $142BA/$142BC", c.bombs.length === 1 && words(c) === `${ca.x + 5},${ca.y + 4}`, `${words(c)} bombs ${JSON.stringify(c.bombs)}`);
+}
 
 {
   const env = fresh();

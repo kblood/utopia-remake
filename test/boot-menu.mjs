@@ -1,7 +1,7 @@
 // The boot session of Game (notes/formats/game-proper.md, "Fresh scenario entry"): language -> boot stages B to G (test/boot-stages.mjs) -> boot disk menu ($157AE -> $7E52).
 // A scenario, remake load or Disk.4 continuation chosen there returns to the boot disk menu and is held ($88F0 / $8828 return to the
 // disk-menu loop); only the exit ($802C, icon 5) enters the game proper, and that entry runs the one-shot apparition call $11476 once.
-// The tutorial ($80C8) ends with `bra $802C` and enters at once. The same hold applies to a pick in the game proper (game-over.mjs). The exit without a
+// The tutorial ($80C8) ends with `bra $802C` and enters by itself after its loading prompts. The same hold applies to a pick in the game proper (game-over.mjs). The exit without a
 // held scene is refused (traced: $802C tests $156AA bit 3, set in the boot image). Save at boot: the no-game string $18A with nothing
 // held (traced, $856C); with a held scene the original asks for a save disk, and the remake shows a remake note instead (section 8).
 // Real Game.update clicks throughout; uses the user's own Disk.1 / Disk.2 (read-only), skipped when missing.
@@ -30,7 +30,7 @@ const { GameStrings } = await import("../dist/data/gamestrings.js");
 const { Screen } = await import("../dist/gfx/screen.js");
 const { decodePicture, PICTURES } = await import("../dist/data/picture.js");
 const { Game } = await import("../dist/game/game.js");
-const { DISK_BUTTON, DISK_MENU_BUTTONS, NO_GAME_TO_SAVE_STRING, SAVE_DONE_STRING, SCENARIO_LOADED_STRING } = await import("../dist/game/disk-menu.js");
+const { DISK_BUTTON, DISK_MENU_BUTTONS, NO_GAME_TO_SAVE_STRING, SAVE_DONE_STRING, SCENARIO_LOADED_STRING, TUTORIAL_LOADED_FRAMES, TUTORIAL_LOADING_FRAMES } = await import("../dist/game/disk-menu.js");
 const { readSlot } = await import("../dist/game/save.js");
 const { SYS } = await import("../dist/game/sim.js");
 const { A } = await import("../dist/game/state.js");
@@ -210,7 +210,8 @@ const openDisk = () => { game.openDiskMenu(); idle(); }; // on the map, the disk
   idle();
   passBoot(game);
   iconClick(DISK_BUTTON.tutorial);
-  check("tutorial at boot enters at once (no EXIT click, nothing held): scenario 0, flags, money and one apparition", game.stage === "map" && game.scenario === 0 && game.heldScene === null && game.bootMenuOpen === false && (game.map.sim.sysFlags & (SYS.tutorialMode | SYS.noUnitBonus)) === (SYS.tutorialMode | SYS.noUnitBonus) && isMarker(game.map.world.state, game.map.sim.aliens.alien) && game.map.world.state.signedLong(A.money) >= 0x7a120);
+  for (let n = 0; n < TUTORIAL_LOADING_FRAMES + TUTORIAL_LOADED_FRAMES; n++) idle(); // `$80C8`: the loading prompts
+  check("tutorial at boot enters by itself (no EXIT click, nothing held): scenario 0, flags, money and one apparition", game.stage === "map" && game.scenario === 0 && game.heldScene === null && game.bootMenuOpen === false && (game.map.sim.sysFlags & (SYS.tutorialMode | SYS.noUnitBonus)) === (SYS.tutorialMode | SYS.noUnitBonus) && isMarker(game.map.world.state, game.map.sim.aliens.alien) && game.map.world.state.signedLong(A.money) >= 0x7a120);
 }
 
 // ---- 6. Remake load at boot: held, atomic on failure, and the exit replaces the saved apparition (static-trace order) ----------

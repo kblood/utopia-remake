@@ -27,7 +27,7 @@ globalThis.localStorage = {
 const { Screen } = await import("../dist/gfx/screen.js");
 const { decodePicture, PICTURES } = await import("../dist/data/picture.js");
 const { Game } = await import("../dist/game/game.js");
-const { DISK_BUTTON, DISK_MENU_BUTTONS } = await import("../dist/game/disk-menu.js");
+const { DISK_BUTTON, DISK_MENU_BUTTONS, TUTORIAL_LOADED_FRAMES, TUTORIAL_LOADING_FRAMES } = await import("../dist/game/disk-menu.js");
 
 const disk1 = new Uint8Array(fs.readFileSync(d1));
 const disk2 = new Uint8Array(fs.readFileSync(d2));
@@ -85,6 +85,7 @@ game = bootGame();
 idle();
 passBoot(game);
 iconClick(DISK_BUTTON.tutorial);
+for (let n = 0; n < TUTORIAL_LOADING_FRAMES + TUTORIAL_LOADED_FRAMES; n++) idle(); // `$80C8`: the loading prompts
 check("the tutorial enters the map", game.stage === "map" && game.map !== null);
 const map = game.map;
 

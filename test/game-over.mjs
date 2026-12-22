@@ -33,7 +33,7 @@ const { Sim, SYS } = await import("../dist/game/sim.js");
 const { createRng } = await import("../dist/game/sim-math.js");
 const { createHardware } = await import("../dist/game/sim-hardware.js");
 const { Game } = await import("../dist/game/game.js");
-const { DISK_BUTTON, DISK_MENU_BUTTONS } = await import("../dist/game/disk-menu.js");
+const { DISK_BUTTON, DISK_MENU_BUTTONS, TUTORIAL_LOADED_FRAMES, TUTORIAL_LOADING_FRAMES } = await import("../dist/game/disk-menu.js");
 
 const disk1 = new Uint8Array(fs.readFileSync(d1));
 const disk2 = new Uint8Array(fs.readFileSync(d2));
@@ -180,7 +180,8 @@ const snapshot = (g) => ({ date: g.map.world.state.dateText(), vbls: g.map.loop.
   gameOverOn(g);
   check("second game over setup: the game-over tail shows the disk menu with no held scene", g.stage === "disk" && g.heldScene === null && g.map.sim.gameOver === true);
   iconClick(g, DISK_BUTTON.tutorial);
-  check("tutorial restart: the tutorial's exit is not refused and enters at once with one apparition ($80C8 bra $802C, $157B4 return)", g.stage === "map" && g.map.sim.gameOver === false && g.heldScene === null && isMarker(g.map.world.state, g.map.sim.aliens.alien));
+  for (let n = 0; n < TUTORIAL_LOADING_FRAMES + TUTORIAL_LOADED_FRAMES; n++) g.update(idle); // `$80C8`: the loading prompts
+  check("tutorial restart: the tutorial's exit is not refused and enters by itself with one apparition ($80C8 bra $802C, $157B4 return)", g.stage === "map" && g.map.sim.gameOver === false && g.heldScene === null && isMarker(g.map.world.state, g.map.sim.aliens.alien));
   const second = gameOverOn(g);
   check("second game over (after the tutorial): the tail shows the disk menu over the frozen map", g.stage === "disk" && g.map === second && second.sim.gameOver === true);
   // The ended game's generator state: the restart continues it (original seed `$2EA0`, never reseeded; sim-port.md).
@@ -289,7 +290,7 @@ const snapshot = (g) => ({ date: g.map.world.state.dateText(), vbls: g.map.loop.
 // sets bit 3 of `$156AA` and does `jmp $157AE`. The index advance `addq.b #1,$144BF` at `$10E50` follows the handler's `jsr` and is never
 // reached, so after a colony fall the index still names the event that fell. A crime result that is not a riot still advances it.
 // Regression for the remake's scheduler, which advanced the index after every handler (discriminating: index 20 before the fix).
-function crimeDay(crime) {
+function crimeDay(crime, prepare = () => {}) {
   const state = new GameState(disk2, records[0].block);
   const sim = new Sim(new World(state, loadMap(disk2, records[0])), { rng: createRng(7), demolishAt: () => [] });
   state.setLong(A.population, 1000); // above both loss thresholds, so the population check does not end the game first
@@ -299,6 +300,7 @@ function crimeDay(crime) {
   state.setLong(0x142ce, crime); // crime percent
   state.setByte(0x144c6, 0); // security 0: a riot round cannot be stopped
   state.setByte(0x144be, 1); // one riot round left: the next round ends the colony
+  prepare(state);
   state.setByte(A.pending, PERIOD.daily);
   sim.run();
   return { state, sim };
@@ -307,6 +309,12 @@ function crimeDay(crime) {
   const fall = crimeDay(70); // above 60: the riot routine
   check("colony fall via the crime slot: announcement 0 queued and the game-over flag set", fall.sim.gameOver && fall.sim.events.some((e) => e.kind === "announce" && e.id === 0));
   check("colony fall via the crime slot: the event index stays on slot 19 (the original's `jmp` skips `$10E50`)", fall.state.byte(0x144bf) === 19, `index ${fall.state.byte(0x144bf)}`);
+
+  check("colony fall via the crime slot: no crime message is posted (`jmp $157AE` skips `$10CAC`)", !fall.sim.messages.includes(0));
+
+  // 51..60 is the arson branch; the invention bit 3 (`$14472`) refuses it, and `$10CAC` posts the still empty result: string 0.
+  const none = crimeDay(55, (state) => state.setLong(0x14472, state.long(0x14472) | 8));
+  check("high crime without an incident posts string 0 ($10CAC, unconditional)", none.sim.messages.includes(0) && !none.sim.gameOver, JSON.stringify(none.sim.messages));
 
   const quiet = crimeDay(16); // 16: a small crime result, no riot, no game over
   check("crime without a riot: no game over and the event index advances to 20", !quiet.sim.gameOver && quiet.state.byte(0x144bf) === 20, `index ${quiet.state.byte(0x144bf)}`);

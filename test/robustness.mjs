@@ -379,7 +379,8 @@ async function sectionA(disk1, disk2, realBytes, base) {
     iconClick(Api.DISK_BUTTON.exit);
     check("A2: EXIT enters the second activation", game.stage === "map" && game.importedDisk4?.slot === 0 && game.map !== s1.map);
 
-    const run = playMap("A2 random play (seed 20260711)", 20000, 20260711);
+    // The seed only has to reach the disk menu as well as the windows: which seeds do depends on the pass timing (about half do).
+    const run = playMap("A2 random play (seed 20260715)", 20000, 20260715);
     console.log(`     play: ${run.mapUpdates} map updates in ${run.total} updates, ${run.recoveries} recovery updates, stages seen: ${run.stages.join(", ")}${run.stuck ? `, stuck: ${run.stuck}` : ""}`);
     check("A2: 20,000 map updates of the activated slot with seeded random input and windows opened run without an exception", run.error === undefined && run.mapUpdates >= 20000, run.error ?? `${run.mapUpdates} map updates${run.stuck ? ` (stuck: ${run.stuck})` : ""}`);
     console.log(`     end of play: date ${game.map?.world.state.dateText?.() ?? "?"}, game over ${game.map?.sim.gameOver === true}, stage ${game.stage}`);

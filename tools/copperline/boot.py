@@ -77,6 +77,9 @@ ADDR_KEY_LOOP = 0x78BFC  # code-check key loop
 ADDR_DISK_MENU = 0x7E52  # disk menu set-up
 ADDR_DISK_LOOP = 0x7EF6  # disk menu loop
 ADDR_TUTORIAL = 0x80C8  # disk menu icon 6 handler
+ADDR_DISK_MODE = 0x938D  # list mode of the disk menu: 3 = scenario list
+ADDR_SCENARIO_LOAD = 0x88F0  # handler of a picked scenario row
+ADDR_SCENARIO_INDEX = 0x135C2
 ADDR_PASS_TOP = 0x157BC  # map main loop top, once per pass
 ADDR_POINTER = 0x161A6  # game pointer, x word then y word ($CCCC fill before the game proper runs)
 # Disk menu icon rectangles ($8CB4), centre points in game pixels, indexed by the $7FE4 dispatch value.
@@ -742,6 +745,61 @@ def start_tutorial(m: Machine, shots: Path | None = None) -> dict:
 
     _stage(m, "tutorial-click", icon, None)
     return _stage(m, "tutorial-map", first_pass, shots)
+
+
+def start_scenario(m: Machine, index: int, shots: Path | None = None) -> dict:
+    """From the disk menu: scenario icon 2, the scenario disk prompt, list row `index`, EXIT; stop at the first map pass top.
+
+    Static trace: icon 2 -> $8632 -> $855A (prompt, click wait $2E48, header read) -> $938D = 3; a release over a list row
+    (x $38-$88, y $20 + 9 per row) -> $8CFE -> $88F0; icon 5 -> $802C leaves the menu.
+    """
+
+    def press(x: int, y: int) -> None:
+        m.move_pointer(x, y)
+        m.click(hold=0.3, settle=0.5)
+
+    def wait_byte(addr: int, value: int, what: str, limit: float = 60.0) -> None:
+        end = m.seconds() + limit
+        while m.byte(addr) != value:
+            if m.seconds() > end:
+                raise StageTimeout(f"{what}: ${addr:X} is ${m.byte(addr):02X}, expected ${value:02X}")
+            m.run_for(0.5)
+
+    def open_list():
+        m.run_for(0.5)
+        press(*DISK_ICON_CENTRE[2])
+        m.run_for(1.0)
+        m.click(hold=0.3, settle=1.0)  # the prompt's click wait
+        wait_byte(ADDR_DISK_MODE, 3, "scenario list")
+        m.run_for(1.0)
+
+    def pick_row():
+        m.add_break(ADDR_SCENARIO_LOAD)
+        m.move_pointer(0x60, 0x20 + 9 * index + 4, tolerance=2)
+        m.mouse(left=True)
+        m.run_for(0.3)
+        m.mouse(left=False)
+        m.continue_to_break(30, what="scenario load $88F0")
+        m.remove_break(ADDR_SCENARIO_LOAD)
+        m.run_to_pc(ADDR_DISK_LOOP, 60, what="disk menu loop after the scenario load")
+        m.run_for(1.0)
+        if m.word(ADDR_SCENARIO_INDEX) != index:
+            raise HarnessError(f"scenario word is {m.word(ADDR_SCENARIO_INDEX)}, expected {index}")
+
+    def leave():
+        m.move_pointer(*DISK_ICON_CENTRE[5])
+        m.add_break(ADDR_PASS_TOP)
+        m.mouse(left=True)
+        stop = m.run_for(0.3)
+        m.mouse(left=False)
+        if stop.get("reason") != "breakpoint":
+            m.continue_to_break(60, what="first map pass top $157BC")
+        m.remove_break(ADDR_PASS_TOP)
+        return m.status()
+
+    _stage(m, "scenario-list", open_list, shots)
+    _stage(m, "scenario-pick", pick_row, shots)
+    return _stage(m, "scenario-map", leave, shots)
 
 
 def open_session(target: str = "tutorial", paths: Paths | None = None, name: str | None = None, fresh: bool = False,

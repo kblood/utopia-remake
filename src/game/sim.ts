@@ -115,6 +115,8 @@ export interface DestroyedUnit {
   readonly type: number;
   readonly x: number;
   readonly y: number;
+  /** Releases the unit's reserved cell, called after the blast; `keepOccupied` = the blast clobbered A6 (`UnitSystem.release`). */
+  readonly release?: (keepOccupied: boolean) => void;
 }
 
 export interface SimOptions {
@@ -850,10 +852,12 @@ export class Sim {
         s.setWord(V.tanks, s.word(V.tanks) - 1);
         this.add32(destroyed.type === 9 ? 0x14254 : 0x14258, -1);
         this.add32(0x14294, 1);
-        this.applyMorale(-50);
-        // $4692 -> $4732: a mark left by a missile hit blasts at the removed tank (no attacker mark: silent)
+        // $4692 -> $4732: a mark left by a missile hit blasts at the removed tank (no attacker mark: silent). A blast that clobbers A6
+        // leaves the cell's occupied bit set, as for a tank lost in combat (`EnemySystem.destroyTank`). Morale comes last ($46C4).
         const due = this.takeBlastMark(false);
-        if (due && destroyed.x >= 0) this.blast(destroyed.x, destroyed.y, 0, true);
+        const clobbered = due && destroyed.x >= 0 && this.blast(destroyed.x, destroyed.y, 0, true);
+        destroyed.release?.(clobbered);
+        this.applyMorale(-50);
       }
     });
   }
@@ -1004,8 +1008,10 @@ export class Sim {
     this.crimeMessage(this.crimeRiot());
   }
 
-  private crimeMessage(index: number): void {
-    if (index !== 0) this.msg(index);
+  // $10CAC posts the result word unconditionally. When nothing happened it is still 0, so string 0 (the build prompt) goes to the
+  // message log: a bug of the original, kept. Null = the colony fell ($10E18 `jmp $157AE`): $10CAC is not reached.
+  private crimeMessage(index: number | null): void {
+    if (index !== null) this.msg(index);
   }
 
   // $11A5C: the n-th used object record, n random below min($142C2, $FE). The one draw of the `$11A74` site (`$2DCC` with D2 =
@@ -1047,7 +1053,7 @@ export class Sim {
   }
 
   // $10D9E: unrest; after six rounds the colony falls (announcement 0, game over).
-  private crimeRiot(): number {
+  private crimeRiot(): number | null {
     const s = this.s;
     if (s.byte(0x144be) === 0) {
       if (this.roll(100) >= 0x0a) return 0;
@@ -1063,7 +1069,7 @@ export class Sim {
     if (left === 0) {
       this.events.push({ kind: "announce", id: 0 });
       this.sysFlags |= SYS.gameOver;
-      return 0;
+      return null;
     }
     return this.roll(100) < (6 - left) * 10 ? 0x120 : 0;
   }

@@ -57,12 +57,14 @@ Machine: A1200 profile, 68020, AGA PAL, 2 MiB chip, 4 MiB fast (`--chip`, `--fas
    | tutorial | `$80C8` | game pointer `$161A6` to (176,39) (icon 6), click |
    | map | `$157BC` (pass top): **pass 0** | |
 
-   A scenario disk (disk-menu icon 2) is **not automated**: no verified route exists.
+   A scenario (disk-menu icon 2): `--from scenario --scenario 0..9`. Icon 2, click through the disk prompt, wait for
+   `$938D` = 3, click the row (reaches `$88F0`), check `$135C2` against the requested index, click EXIT; the first `$157BC` is
+   pass 0. Run for indices 1 and 6 only.
 
 ### Control protocol (observed with 1.0.1)
 
 Newline-delimited JSON-RPC 2.0 over the loopback port. Used: `hello`, `status`, `run_until {seconds}`, `step`,
-`break.add {kind:"pc", addr}` -> `{id}`, `break.remove`, `mem.read {addr,len}` -> `{data: hex}`, `regs.get` ->
+`break.add {kind:"pc", addr}` -> `{id}`, `break.remove`, `mem.read {addr,len}` -> `{data: hex}`, `mem.write {addr,data: hex}` (staging, section 9), `regs.get` ->
 `{d: [8], a: [8], pc, sr, stopped}`, `input.mouse {dx,dy,left}`, `input.type {text}`, `input.key`,
 `capture.screenshot {path, native}`, `state.save`, `state.load`, `shutdown`.
 
@@ -84,8 +86,11 @@ count from the first pass top of the new run, and `--tape` starts there).
 | `move:X,Y`, `click[:X,Y]`, `rclick[:X,Y]` | game pointer servo / left / right click (press, run, release, run) |
 | `press:left\|right`, `release:left\|right` | change a button without running; use around `pass:+1` to click on the map |
 | `cell:VX,VY` | servo the pointer to where `$5CDA` picks view cell (VX,VY) |
+| `over:tank\|ship,SLOT` | servo the pointer over that unit's cell (the next cell for a moving unit, then wait for it) |
+| `window:KIND` | fail unless that window is open (needs `--tape`): `tank`, `ship`, `staff`, `f1`..`f6`, `trade`, `market`, `intel`, `overview`, `council`, `announce`, `invention`, `offer`, `logfull`, or `building` for any other window that froze the game |
+| `poke:ADDR=HEX@REASON`, `tank:`, `ship:`, `pin:`, `gun:`, `launcher:`, `spawn:`, `wave:`, `invention:` | **staged RAM writes**, section 9 |
 | `type:TEXT`, `key:CODE` | keyboard; `\n` in TEXT is Return |
-| `screenshot:NAME`, `native:NAME` | PNG in `screens/` |
+| `screenshot:NAME`, `native:NAME` | PNG in `screens/`; with `--tape` and a window open, `native:` first runs 0.6 s (the window is drawn into the hidden bitplanes) and adds a `picture` row, which the comparator compares |
 
 A snapshot is `{seq, label, frame, pass, atPassTop, pc, cck, seconds, sub, date, countdown, money, objects, population,
 seed, loopFlags, segs: [{addr, len, hex}]}` (big-endian bytes). Segments, disjoint and in this order:
@@ -118,7 +123,8 @@ With `--tape` (each draw stops the machine three times, at `$2DCC`, `$2DD6`, `$2
   | `poll` | `$15894`, after the main loop's `jsr $50B2` | `event` (D0 = 0), `x`, `y`, `left`, `right` (commanded), `flags` = `$156A8` |
   | `key` | `$15B4A` | `code` = key cell `$161A0`, only when nonzero |
   | `menu-open`, `menu`, `menu-exit` | `$B36C`, `$B3E8` (events only), `$B40C` | button state at each event |
-  | `screen-open`, `screen`, `entry`, `screen-exit` | `$BAAE`, `$BC14`, `$BD40`, `$BC5A` (staffing window only) | `kind`; button state; `pool`, `value` = the level stored |
+  | `screen-open`, `screen`, `entry`, `screen-exit` | staffing `$BAAE`, `$BC14`, `$BD40`, `$BC5A`; tank orders `$C5BE`, `$C6F4`, `$C876`, `$C880`/`$C8DC`; ship orders `$DAB4`, `$DCE4`, -, `$DDB2` | `kind`; button state; `pool`, `value` = the level or tank count stored |
+  | `day` | `$5654` (the date check `$564A` found the day bit) | the date steps in this pass |
   | `typed` | written by the `type:` step | `text` |
   | `freeze`, `thaw` | `$B680`, `$B67E` | the VBL handler skips the countdown between them (`$156A8` bit 4) |
   | `message` | `$551A`, `$5A8C` | `to`, `index` |
@@ -212,7 +218,7 @@ the test fails as "unusable" by design; point it at the `compat/tutorial-rng` fo
 `seconds`; `--kickstart` with a plain image; error exits for an unreachable address (`run.json` records
 `completed: false`), an unknown step, a missing game folder, a bad Kickstart and a non-ignored output folder.
 
-**Not run or not working:** loading a scenario disk (not automated); the `type:` and `key:` steps in game; `audio=True`;
+**Not run or not working:** `audio=True`;
 `--chip` / `--fast`; the TOD-gate and raster observers (no invasion occurred, so they recorded nothing and are
 unverified); the production comparator; any other machine, release or Copperline version.
 
@@ -226,9 +232,9 @@ tops): open the menu at (280,71), pick an item, exit at (280,147), `cell:` + `P`
 | `…-build` | solar panel (cell 49,37), a refused second click on it, right click, tank yard (50,35), store (51,38); dates to 05/09/2090; demolish button (280,90), demolish the finished solar panel | refusal line; all three records reach `+3 = $FF`; used objects 23 -> 22 |
 | `…-staff` | the same placements, demolishing the store site before it is built; 20/08: staffing button (272,120), row 4 (tank yard) `type:10\n`, row 9 (security) `type:5\n`, exit; dates to 02/10/2090; demolish the solar panel | both numbers in the window; 01/10 ore-shortage message for the tank yard; used objects 23 -> 22 -> 21 |
 
-Each took about 315 s wall. No tank or ship appeared, so **no unit order was scripted** (the tutorial has no ore supply,
-[building.md](building.md) tank yard trace). **No invasion**: the tutorial's `$156AA` = `$84` has bit 2 (waves blocked)
-and bit 7 (tutorial, daily events skipped) set ([sim-port.md](sim-port.md)).
+Each took about 315 s wall. No tank or ship appeared (the tutorial has no ore supply, [building.md](building.md) tank yard
+trace) and no invasion: the tutorial's `$156AA` = `$84` has bit 2 (waves blocked)
+and bit 7 (tutorial, daily events skipped) set ([sim-port.md](sim-port.md)). Unit orders, combat and an invasion need staged state: section 9.
 
 ## 7. Pitfalls
 
@@ -253,6 +259,9 @@ and bit 7 (tutorial, daily events skipped) set ([sim-port.md](sim-port.md)).
 - Steps run during a modal screen (overview, menus) see no pass tops: use `after:` there, not `pass:`.
 - The map polls once per pass, so a map click is `pass:+1 press:left pass:+1 release:left pass:+2`. A plain `click` can
   fall between two polls. Menus and windows poll in a tight loop, so `click:` works there.
+- **A breakpoint can stop twice for one arrival.** When a VBL interrupt is taken at the breakpoint, its `rte` returns to the
+  same PC and stops again (seen at `$1269A`, same A5 record, about 5850 colour clocks apart). The TOD-gate observer drops
+  the repeat by its `record`; the other observers do not guard against it.
 - `date:` with a date already past fails at once (before 2026-12-22 it ran 20000 passes first).
 
 ## 8. Generic comparator
@@ -269,8 +278,10 @@ in memory (one byte in each of seven regions, one TOD byte of the tape, and, whe
 clicks and a changed typed number) and requires every alteration to be reported.
 
 **Method.** A `MapScene` is seeded from the first snapshot (or `--seed`) as in the production and invasion comparators,
-then advanced with ordinary `scene.update()` calls. It needs a pass-top seed with empty entity lists, select mode, no
-pause and no dialog freeze, and a tape (`--tape`). Taken from the capture, so **not evidence** when they agree: the seed,
+then advanced with ordinary `scene.update()` calls. It needs a pass-top seed with an empty effect list, select mode, no
+pause and no dialog freeze, and a tape (`--tape`). Occupied tank, ship and enemy lists are decoded with the Disk.4 list decoders
+and adopted through `MapScene.fromPrepared`; the seed read-back is printed and must be equal. `UTOPIA_DIST=<folder>` selects
+another build than `dist/`. Taken from the capture, so **not evidence** when they agree: the seed,
 each pass's video-frame count (`run.json` pass tops), the pointer and buttons, typed text, and each draw's caller D0 and
 TOD byte (the result is recomputed by `original-rng.ts` and checked against the recorded seed and result; the pass,
 calling method and range must match too). The one mid-pass stop used is `pc:1588E`, compared at the end of that pass.
@@ -278,16 +289,28 @@ calling method and range must match too). The one mid-pass stop used is `pc:1588
 
 **Input replay** (needs `input-tape.jsonl`; without it a snapshot after a harness input step is skipped). Each pass's poll
 is fed to `MapScene.update()`, so the remake decides itself what a click does. A pass that opened the build menu ends at
-its poll frame and the recorded menu events follow, one update each. A pass that opened the staffing window builds the
-remake's own `StaffingScreen` (`createScreen`) and gives it the recorded events and typed text; `game.ts` is not run.
+its poll frame and the recorded menu events follow, one update each. A pass that opened the staffing or an order window builds the
+remake's own screen (`createScreen` / `createOrderScreen`) and gives it the recorded events and typed text; `game.ts` is not run.
 Stops with a problem line when the remake opens or closes a menu or window differently, or the original stored a number
-other than the one typed. The strings posted per pass are compared. Only the staffing window is hooked.
+other than the one typed. The strings posted per pass are compared. Replayed windows: staffing, tank and ship orders,
+F1..F6, trade and the market opened from it, intelligence with its pages, other building windows, the announcement and
+invention dialogs. The overview, council, offer and log-full windows are recorded but **not replayed**: a capture that
+goes through one gives exit 2 (`--until` an earlier snapshot). `game.ts` itself is still not run.
+
+**Game over.** When the last pass raises the announcement at `$E770` and no pass top follows, that pass is replayed too and the
+announcement number compared.
+
+**Pixels.** Each `picture` row is compared with the remake's 320 x 200 frame at the same event. Left out: a box of 16 pixels
+around the pointer. The log panel (x 8..311, y 171..194) is counted apart and does not decide the result: whether it still
+shows the picture or the cleared fill is not in a snapshot. Any other differing pixel is a divergence. Idle frames in a window
+are run from the capture's frame numbers.
 
 **Freeze slack.** The original draws the closing menu or window for a while after `$B676` thaws the countdown, so it
-counts some VBLs before the next pass top (2 per session in these runs). The comparator takes that number from the
-`freeze` / `thaw` frames and calls `sim.countFrame` for it: a measured pacing input, not remake behaviour. The live
-remake runs the next pass in the first update after the build menu, so its countdown runs about 2 frames behind the
-original's per session on that machine. A taped capture without these rows shows exactly that difference in `$14590`.
+counts some VBLs before the next pass top: 2 after a build-menu exit with an item pending, 1 with none
+(map-rendering.md, "Build-menu exit"). After a build-menu session the comparator runs the remake's own `MENU_EXIT_VBLS`
+delay and prints the remake and original numbers, so a wrong delay shows in `$14590`. For window sessions, and for the VBLs
+from the poll to the freeze, it still takes the number from the `freeze` / `thaw` frames and calls `sim.countFrame`: a
+measured pacing input, not remake behaviour.
 
 **What is compared.** State image `$13034..$14633`, object records, cell flag bytes, playable map words, the entity
 lists (occupancy, enemy raw `+$16`, and the fields of slots both sides occupy), nine mapped loop/system fields, the wave
@@ -304,8 +327,12 @@ cursor and the random seed. Not counted as matches:
 | `$156A8` except bit 7, `$156A9` bits 0, 1, 3, 4, the other unmapped bytes to `$156B3` | not compared; changed bits are listed |
 | a slot only one side occupies | only the occupancy byte is compared |
 
-Pacing limit: the remake takes all VBLs of a pass before its pass body, the original during it, so a day or the `$2D`
-special bit falling due inside a pass could be consumed one pass apart. No such case showed in these runs.
+**Day pacing.** The remake takes all VBLs of a pass before its pass body and date check; the original's date check comes late in
+the pass, and under drawing load a VBL can fall between it and the next pass top. A countdown that ends in that VBL steps the
+date one pass later (OBSERVED: 24 of the day ends of `20261222-102403-staged-combat`; none in the idle colony). The tape's
+`day` rows say in which pass the original stepped the date; when the replay's countdown ends in a pass without such a row, that
+pass is completed before the VBL. This is measured pacing input: the live remake does not model it. Tapes without `day` rows
+(before 2026-12-22 10:24) are replayed the old way and show it as a one-pass date difference, after which the draws diverge.
 
 **Results (2026-11-28, `dist/` built that day, scenario 0).** No divergence in any run that could be compared; every
 region had `first divergence: none`, the seed read-back was equal, and `$14590` was equal at every checkpoint.
@@ -340,8 +367,8 @@ compared byte equal at every checkpoint, `$14590` equal at all of them, same mes
 This covers build-menu selection (two pages), placement, a refused placement, construction to completion of three
 buildings, demolishing a finished building and a site, two staffing entries, and the monthly boundaries after them. On
 `…-staff` the test also reported 10 alterations (the 8 above, moved menu clicks, a changed typed number). Cell flag
-bytes, entity lists and the wave cursor still did not change on either side. **Not covered:** unit orders, combat,
-invasion, events, trade and other windows, keys, right-click picks, pause, other scenarios, anything drawn.
+bytes, entity lists and the wave cursor still did not change on either side. **Not covered by these two runs:** unit orders, combat,
+invasion (section 9), trade, other windows and scenarios, window pixels (section 10), keys, right-click picks, pause.
 
 **Unmapped changes seen:** `$156A8` bit 0 (game-state.md 3.9: set by each VBL) and `$156A9` bit 3 (the redraw gate in
 `map.ts`). The comparator reads no remake counterpart for either.
@@ -349,3 +376,117 @@ invasion, events, trade and other windows, keys, right-click picks, pause, other
 **Not compared:** `…-tutorial-fresh` is refused (`tape`): its tape has the older row layout, with register bits above the
 D2 range word in row 1, which `loadRawRngRows` rejects. The other run folders have no `run.json`, no tape, no comparable
 second snapshot or no completed snapshot, and report that with exit 2. Mid-pass stops other than `$1588E` are skipped.
+
+## 9. Staged runs: unit orders, combat, invasion (2026-12-22)
+
+Ordinary play in the tutorial reaches none of these, so `tools/copperline/staging.py` writes the state into the running
+original's RAM. Writes are allowed only at a pass top, are read back, and are logged with address, bytes before and after and a
+reason in `run.json` (`stagingWrites`); the comparator prints them as `STAGED before the seed`. **A staged value is an input on
+both sides, never evidence.** Stage before the seed snapshot: an interval with a staging write inside it is skipped.
+
+| step | writes |
+|---|---|
+| `tank:X,Y[,TYPE]` | record as `$37CA` makes it (type 9 or 10, per-type bytes from the running `$4B76`), cell marks, `$1429C`, `$14254` |
+| `ship:TYPE,X,Y[,FUEL]` | landed ship as `$387E` (types 11..16), cell marks, `$1429E`, type count, fuel `+$E` |
+| `pin:N,X,Y` | marker pin at `$14540`, mask `$144B0` |
+| `gun:A\|B,X,Y` | finished object record (tile `$1F` / `$0F`), `$142C2`, the type row's active and total counts, map word |
+| `launcher:S\|L,X,Y` | finished missile launcher (tile `$30` / `$31`), as `gun:` |
+| `invention:BIT` | bit in the queue `$14476`, `$144C7` = 0; the original's own daily event raises the dialog. Not in the tutorial, whose `$156AA` bit 7 skips the daily events |
+| `spawn:X,Y,LEVEL,ENTRY,COUNT` | spawn cells and queue of the current group; the original's own `$1187C` then creates the enemies |
+| `wave:LEVEL` | `$156AA` (tutorial and wave block off, attack announced), `$141B2` = 0, `$13467`; the original's event 9 launches the wave |
+
+**Results** against a private build of commit `1b3b83f` ("HEAD"), and against the same build with the prototype fixes listed
+below ("fixed"; not in `src/`). Scenario 0, one machine. "Equal" = every compared byte at every checkpoint, same messages.
+
+| run (`captures/runs/20261222-…`) | staged | passes, snapshots | draws | HEAD | fixed |
+|---|---|---|---|---|---|
+| `100444-staged-tank-orders` | 4 tanks, 4 pins, enemy city known; 5 order windows (single, near-tank and near-pin counts, stop, front) | 990, 15 | 21/21 | equal | equal |
+| `100735-staged-ship-orders` | 6 ships, 4 pins; hover, go-hover, land, go-land, refused pad, fuel run-out and crash, no fuel, front | 1670, 23 | 29/29 | D2, D3 | equal |
+| `101242-staged-two-landings` | 2 ships ordered to land a few passes apart | 183, 6 | none | D3 | equal |
+| `102403-staged-combat` | 4 tanks, 3 ships, 10 queued enemies (types 22, 23, 25, 26) | 1541, 14 | 126/126 | D1, then 36/126 | equal |
+| `102920-staged-guns` | 2 guns A, 1 gun B, 1 tank, 8 queued enemies (types 23, 25, and two wave entries rewritten to types 24 and 27) | 797, 22 | 207/207 | D1, D4, D5 | D4 (24, 27), D5. The capture ends at pass 800: from pass 841 no pass top came for 30 emulated s (pc $50BC): game over, see below |
+| `104129-staged-invasion` | 3 tanks, 2 ships, `wave:5`; the original's event 9 launched its own waves from pass 177 on (4 entries queued) and `$1187C` spawned them | 2397, 25 | 2281/2281, also all 1448 TOD-gate and 4 raster reads | D1, D4 | equal |
+
+Divergences (original first):
+
+- **D1, own tank killed by an explosion (gameplay).** Combat run (`101851-staged-combat-dense`, a snapshot per pass), pass 58,
+  `$40F68` = map word of cell 49,36: `$60`, remake `$20`. `$4692` -> `$4732` -> `$1237C`: the visible blast clobbers A6, so the
+  `bclr #6,(a6)` at `$46B8` misses the map and the cell keeps its occupied bit, as already ported for enemies and ships.
+  `enemies.ts` `destroyTank()` ignores the result of `explode()`. The stuck bit then redirects a walker (pass 78) and the runs part.
+- **D2, go-hover arrival.** `$3A764` ship +6/+7: `$00 00`, remake `$FE 01`. `$42FE`-`$4308` branches to `$42EA`, which also clears
+  +3, +4 and +6/+7; `shipStep()` case 3 only sets mode 1. No later effect was seen.
+- **D3, overlapping landings (gameplay).** `$41DA` stores the cell pointers of every landing attempt in the one global pair
+  `$1424C`/`$14250`; the touchdown `$43BC` uses whatever is there. With two landings under way the first ship down marks the
+  other ship's cell: `$40DD0` = map word of cell 49,34: `$20A1`, remake `$40A1`; `$40F6C` = cell 51,36: `$409E`, remake `$209E`; flags
+  `$3E163`, `$3E231` and the ship's `+$14` follow. `land()` derives the ship's own cell.
+- **D4, scratch cell `$142BA`/`$142BC`.** The original also stores it for bombers (`$11CE2`), kamikazes (`$11A46`) and crushers
+  (`$122A2`); the remake only in `attack()`. No reader of the stale value was found or looked for.
+- **D5, `$142A0` draw-list count.** Guns run pass 40: 4, remake 3. `$333A` lists a unit when it is stepped, so one killed later in
+  the same pass still has an entry; `objects.ts` `preparePassGate()` counts after the pass. What the original draws for the cleared
+  record was not examined.
+
+The prototype fixes cover D1, D2, D3 and D4 for bombers only.
+
+**Status 2026-12-22, later the same day.** D1 to D5 are fixed in `src/` (D5: map-rendering.md 7.2; the cleared record paints
+nothing). Replays of the current tree: the six runs of the table and the hover-hop, build
+and staff runs are equal at every checkpoint. `102738-staged-invasion` and `103751-staged-invasion-short` are equal in every compared
+byte and draw, but their TOD tape has one row more in pass 858 than the recapture `104129` made with the final harness, so the read
+comparison slips from there. `101851-staged-combat-dense` parts at pass 170: the original's day step is late under the load of a
+snapshot per pass; that lateness depends on the machine and is deliberately not modelled.
+
+**Limits.** One machine; these runs hold one scenario and no missiles (section 10 adds both), no crusher or type 27 from a natural wave.
+HYPOTHESIS: that a natural colony reaches the same states as the staged ones; the staged records follow the
+static creation traces.
+
+**The guns run after pass 840 (OBSERVED).** Not a harness fault: the colony is devastated on 18/08/2090. The date check of pass 840
+steps the day, `$B086` -> `$B0B0` -> `$E770` shows the GAME OVER dialog, and its input wait (`$58F8` / `$50B2`, pc `$50BC`) leads by
+`jmp $157AE` to the disk menu, so no further pass top can come. `20261222-121906-guns2` repeats the run to that dialog: 838 passes,
+22 snapshots, 211/211 draws equal, and the remake raises the same announcement (1) in the same pass.
+
+## 10. Missiles, scenarios, trade and window pixels (2026-12-22)
+
+Private build of the working tree of that day. "Equal" as in section 9. One run each, one machine.
+
+| run (`captures/runs/20261222-...`) | content | draws | result |
+|---|---|---|---|
+| `121345-launcher` | tutorial; staged launchers of both sizes, a launch from each window's button | 58/58 | M1 only |
+| `121906-scen1` | scenario 1, no input, 2000 passes, 12 snapshots | 102/102 | equal |
+| `121907-scen6` | scenario 6, tax 20 typed in the trade window, 1300 passes, 9 snapshots | 81/81 | equal. At pass 1529 the original raised a colonist offer, which the run does not answer; the offer was not compared |
+| `121906-trade2` | tutorial; tax, retain level and both grants typed, one sale and one purchase of weapons, 708 passes, 4 snapshots | 12/12 | state equal; pixels M4 |
+| `121345-reports`, `121906-reports2` | tutorial; F1..F6, intelligence (grant 900 typed), staffing | none | M2, M3 |
+| `122141-buildings` | command centre window | none | equal |
+| `121929-inv0`, `121929-inv12` | scenario 1, staged invention bits 0 and 12, dialog closed | 10/10, 3/3 | equal |
+
+Window pixels equal outside the log panel and the pointer box: F1..F6, staffing, trade (before and after the entries), market
+(before, with an item selected, after the result has gone), both launchers, command centre, invention (two texts).
+The pictures were taken with one state each; other contents of the same windows are not covered.
+
+Divergences (original first):
+
+- **M1, launched missile record.** `$3A76F`/`$3A770` ship `+$11`/`+$12`: `$FF $FF`, remake `$00 $02`. `$381E` (called at `$49E8`) sets
+  both; `enemies.ts` `launchMissile()` starts with `next: 0, turn: 2`. Gone when the missile is; no later effect seen.
+- **M2, intelligence grant in the tutorial (gameplay).** `$144CA`: 0, remake 1. `$AD70` changes nothing while `$156AA` bit 2 is set;
+  `screens/intel.ts` `fundIntelligence()` has no such gate (`sim-aliens.ts` `updateIntelLevel()` has).
+- **M3, intelligence window drawing.** 514 pixels in x 89..311, y 30..78 without reports: `$E3A2` draws the buttons, then `$E3A8` the picture
+  window `$F100` over them; the remake draws the buttons last. After a page change (`reports`) 837 pixels differ, x 89..311, y 20..78;
+  the extra ones were not traced.
+- **M4, market result hold.** During the 76 VBL hold the original still shows the old stock, supply and money (386 pixels after the
+  sale, 372 after the purchase); it redraws them at `$D182` when the hold is over. `screens/trade.ts` `MarketScreen` shows the new
+  values at once. Equal again after the hold.
+
+**Status 2026-12-22, later the same day.** M1 to M4 are fixed in `src/` after checking each against the disassembly. On the
+fixed tree `121345-launcher` and `121906-reports2` are equal (pictures included), and the runs named equal above stay equal.
+Two runs still exit 1 with equal state:
+
+- `121906-trade2`: `market-sold` (386 pixels) and `market-bought` (372). Cause in the comparator, not the engine:
+  `groupInput()` replays typed text at the `typed` row's frame, but the original stores it 5 to 6 frames later (the `entry`
+  row), so the remake's 76-VBL hold is over when the picture is compared. A private copy that used the `entry` frame was equal;
+  `tools/` has not been changed.
+- `121345-reports`: the picture `intel` was taken 10 frames after the window call and still shows the map.
+
+Log panel (OBSERVED): in the tutorial it shows the picture at pass 0, part of it is still there at pass 1 (661 pixels changed), and
+it is the cleared fill from pass 2 on. The replayed scene starts with the picture, hence the 2394 uncounted pixels. The
+live remake was not checked for this.
+
+`121345-trade` is kept as a harness lesson: 50 typed for an item without demand opens no number entry in the original, and
+the replay stops there.

@@ -109,3 +109,18 @@ rectangle (the exit icon is only the one that is drawn as an icon). The remake i
 - The first-poll state: a button already held when the dialog opens is treated as held (not pressed), as the remake's `Pointer`
   does for all windows. The original's `$50B2` could read such a state as a press (its state bit 3 starts clear); not traced.
 - The exit redraw `$B628` and the frame copy `$5A16` are buffer bookkeeping; the remake shows the pre-dialog frame when the dialog closes.
+
+# Invention dialog ($DF5A)
+
+Code: `src/game/invention.ts` (`InventionScene`), opened by `Game` for a sim `invention` event, in one queue with the announcements;
+test `test/invention.mjs`. Called only from `$11398`, with d1 = invention bit; it posts nothing to the message log.
+
+Layout (STATIC, `$DF5A`-`$E084`): windows `$F0F8` (picture) and `$F108` (text) over the frozen map; heading string `$108` at
+(40,12); the invention's name at (8,25) in colour `$15`; its description wrapped at the `$15668` text context; the picture
+(64x64, 5 planes) at (104,114), bits 0-8 from the sheet at sectors `$2A1`-`$2BF`, bits 9-17 from `$34C`-`$367`; the ten command
+buttons with the exit icon at index 9. The name's string index is stored in `$1447A`, which F5 draws. Leaving is the `$58F8` rule
+of the announcement dialog above. The heading colour 1 is inferred as for announcements.
+
+Comparison (2026-12-22, capture-harness.md section 10): bits 0 and 12, staged in scenario 1, were equal including pixels outside
+the log panel and the pointer box. The other 16 inventions were not compared. Timing differs: the original blocks inside the pass
+and adds the morale bonus after the window closes; the remake opens it after the update that queued it, with the bonus applied.

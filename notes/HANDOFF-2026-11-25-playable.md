@@ -43,3 +43,16 @@ Coordinator run on the final tree: all of the following exited 0 with no failed 
 - Disk.4 continuation is tested only with a synthetic image; the user's `disk.4` has only empty slots.
 - Open manual items: names and effects of several inventions, radar visibility of enemies, Security HQ effect on crime.
 - Nothing is committed. The working tree holds all changes.
+
+## Update 2026-12-22
+
+The sections above describe 2026-11-25. Since then:
+
+- That work is in the git history. The later 2026-12-22 changes were uncommitted when this was written.
+- Emulator comparisons now exist (Copperline only, one machine): `formats/capture-harness.md`; tiers in `EVIDENCE.md`. Audio has a
+  register-level comparison (`formats/audio-verification.md`). No WinUAE comparison, no listening test of the browser output and
+  no real manual play.
+- The three open manual items were settled by static reading; the gaps fixed and what is open are in `PLAN.md`, "Update 2026-12-22".
+- Last reported checks: `npm run build` passed; the 101 commands of `npm test` exited 0, run one by one; a default browser smoke
+  run passed (all-scenarios step skipped). `test/autoplay.mjs` had 28 failures at the log-full dialog, so the autoplay figures
+  above no longer hold. The soak was not rerun.

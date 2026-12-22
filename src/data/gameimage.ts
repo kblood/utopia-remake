@@ -30,10 +30,10 @@ export function readWeights(disk1: Uint8Array): number[] {
 
 const INVENTION_TABLE = 0xb1cc; // two words per invention: title string, description string
 
-// String index of the description shown when invention `bit` arrives ($DF5A).
-export function readInventionText(disk1: Uint8Array, bit: number): number {
-  const at = imageOffset(INVENTION_TABLE) + 4 * bit + 2;
-  return (disk1[at] << 8) | disk1[at + 1];
+// String indexes of the name and the description shown when invention `bit` arrives ($DF92-$DF9E, $E014).
+export function readInvention(disk1: Uint8Array, bit: number): { title: number; description: number } {
+  const at = imageOffset(INVENTION_TABLE) + 4 * bit;
+  return { title: (disk1[at] << 8) | disk1[at + 1], description: (disk1[at + 2] << 8) | disk1[at + 3] };
 }
 
 const MUSIC_LABELS = 0x1530; // ten 8-byte NUL-terminated entries drawn by the music-select list ($1006)

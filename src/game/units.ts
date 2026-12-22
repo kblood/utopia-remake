@@ -268,8 +268,10 @@ export class Unit {
 }
 
 export interface UnitHooks {
-  // A unit walked off the map edge; the original removes it and lowers morale by 50 ($4692, $A246).
-  lost?: (unit: Unit) => void;
+  // A unit walked off the map edge; the original removes it and lowers morale by 50 ($4692, $A246). Called when the slot is
+  // free and before the reserved cell is released. `true` = the removal's blast ($1237C, only with a stale mark) clobbered
+  // A6, so the cell keeps its occupied bit (enemies.md section 6). Any other value releases it.
+  lost?: (unit: Unit) => boolean | void;
   // $12588, called after each step: the unit shoots at enemies around it (only on the move tick).
   combat?: (unit: Unit, moveTick: boolean) => void;
 }
@@ -324,8 +326,9 @@ export class UnitSystem {
       flagBit: OWN_UNIT_FLAG,
       canEnter: (word, u) => !(word & BLOCKED) || (u.type === UNIT_ADVANCED && (word & TILE_ID) >= ROCK_FIRST_ID),
       leave: (u) => {
-        this.remove(u as Unit);
-        this.hooks.lost?.(u as Unit);
+        const unit = u as Unit;
+        this.vacate(unit);
+        this.release(unit, this.hooks.lost?.(unit) === true);
       },
     };
   }
@@ -451,9 +454,17 @@ export class UnitSystem {
 
   remove(unit: Unit): void {
     if (unit.slot < 0 || this.slots[unit.slot] !== unit) return;
-    this.slots[unit.slot] = null;
+    this.vacate(unit);
+    this.release(unit);
+  }
+
+  /**
+   * The end of $4692 ($46B8/$46BC): releases the cell a removed unit reserved. The flag bit always goes; the map word keeps
+   * its occupied bit when the blast clobbered A6 (`keepOccupied`), because `bclr #6,(a6)` then misses the map.
+   */
+  release(unit: Unit, keepOccupied = false): void {
     if (!inMap(unit.reserveX, unit.reserveY)) return;
-    this.cells[mapIndex(unit.reserveX, unit.reserveY)] &= ~OCCUPIED;
+    if (!keepOccupied) this.cells[mapIndex(unit.reserveX, unit.reserveY)] &= ~OCCUPIED;
     this.flags[cellFlagIndex(unit.reserveX, unit.reserveY)] &= ~OWN_UNIT_FLAG;
   }
 

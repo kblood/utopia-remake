@@ -17,6 +17,14 @@
 /** Video frames per main-loop pass: the measured baseline at (175,41), not a claim about every position or machine. */
 export const DEFAULT_VBL_PER_PASS = 4;
 
+/**
+ * VBLs that `$14590` counts between the build menu's thaw (`$B676`) and the next pass top (`$157BC`). Nothing on that path waits
+ * for a VBL: it is drawing time, so like the pass length these are measured baselines (Copperline 1.0.1, A1200 / 68020 / PAL,
+ * map-rendering.md "Build-menu exit"), not constants of the program. With a pending item `$6BA2` draws the preview and the
+ * prompt line into both bitmaps (about 1.2 frames); with none `$15EF0` draws only the icon (about 0.2 frames).
+ */
+export const MENU_EXIT_VBLS = { pending: 2, nothing: 1 } as const;
+
 export class MainLoop {
   /** Video frames per pass (configurable for experiments; the default is the measured baseline). */
   readonly vblPerPass: number;
@@ -53,12 +61,21 @@ export class MainLoop {
     return true;
   }
 
-  /** A fresh entry or modal input loop returned to `$157BC`; run its pass before the next VBL wait. */
+  /** A fresh entry (or a disk-menu exit) reached `$157BC`; run its pass before the next VBL wait. */
   resumeWithImmediatePass(): void {
     this.immediatePass = true;
   }
 
-  /** Runs a pending return-to-`$157BC` pass before the next VBL wait (fresh entry or modal-loop exit). */
+  /**
+   * The build menu closed: its next pass completes at the `vbls`-th VBL from now, and those VBLs count (the freeze is over).
+   * Held in the ordinary phase, so a native save taken in between restores it. At most one pass interval.
+   */
+  resumeAfterVbls(vbls: number): void {
+    this.immediatePass = false;
+    this.phase = Math.max(0, this.vblPerPass - vbls);
+  }
+
+  /** Runs a pending return-to-`$157BC` pass before the next VBL wait (fresh entry or disk-menu exit). */
   runImmediatePass(): boolean {
     if (!this.immediatePass) return false;
     this.immediatePass = false;

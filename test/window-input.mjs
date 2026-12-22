@@ -670,7 +670,7 @@ const releaseAt = (scene, p) => frame(scene, { at: p });
     check("staffing: the exit button leaves on its release", press(scene, 9) === "running" && releaseAt(scene, buttonAt(9)) === "close");
   }
 
-  // -- intelligence ($E2D2): buttons 0-7 inactive, 8 and 9 leave; a click in the grant band (y 29-37) opens the entry.
+  // -- intelligence ($E2D2): buttons 0-7 inactive, 9 leaves, 8 goes to the next report and leaves after the last one; a click in the grant band (y 29-37) opens the entry.
   {
     let sounds = 0;
     const { state, ctx } = fresh(() => sounds++);
@@ -694,6 +694,28 @@ const releaseAt = (scene, p) => frame(scene, { at: p });
     frame(scene);
     check("intelligence: a click outside the grant band (y 40) opens nothing", frame(scene, { left: true, at: { x: 100, y: 40 } }) === "running" && releaseAt(scene, OFF) === "running" && scene.entry === null);
     check("intelligence: button 9 leaves on its release", press(scene, 9) === "running" && releaseAt(scene, buttonAt(9)) === "close");
+  }
+  {
+    // Report scan `$E31C`-`$E366`: categories 6 down to 1, then $FF, slots 15 down to 0 within each; button 8 ends one report's loop.
+    const { reportPages } = await import("../dist/game/screens/intel.js");
+    const FLAGS = 0x1447c;
+    const { state, ctx } = fresh(() => {});
+    for (let slot = 0; slot < 16; slot++) state.setByte(FLAGS + slot * 2, 0);
+    check("intelligence: without a report the window shows one empty page (slot 0)", reportPages(state).join() === "0");
+    state.setByte(FLAGS + 2 * 2, 6);
+    state.setByte(FLAGS + 9 * 2, 6);
+    state.setByte(FLAGS + 4 * 2, 1);
+    state.setByte(FLAGS + 12 * 2, 0xff);
+    state.setByte(FLAGS + 7 * 2, 3);
+    check("intelligence: the page order is by category 6..1 then $FF, higher slots first", reportPages(state).join() === "9,2,7,4,12", reportPages(state).join());
+    const next = (scene) => (press(scene, 8), releaseAt(scene, buttonAt(8)));
+    const scene = createScreen("intel", ctx);
+    frame(scene);
+    const results = Array.from({ length: 5 }, () => next(scene)).join();
+    check("intelligence: button 8 shows the next report and leaves after the fifth and last", results === "running,running,running,running,close", results);
+    const early = createScreen("intel", ctx);
+    frame(early);
+    check("intelligence: button 9 leaves with reports still unread", press(early, 9) === "running" && releaseAt(early, buttonAt(9)) === "close");
   }
   check("intelligence: StaffingScreen, IntelScreen and TradeScreen are the classes behind their windows", createScreen("staff", fresh(() => {}).ctx) instanceof StaffingScreen && createScreen("intel", fresh(() => {}).ctx) instanceof IntelScreen && createScreen("trade", fresh(() => {}).ctx) instanceof TradeScreen);
 }

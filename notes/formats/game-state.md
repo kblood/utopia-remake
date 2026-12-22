@@ -156,7 +156,7 @@ Required staff = count(+$C) * 10; pool 6 uses *20. [V]
 | $142DE | research progress: each step adds the scientist count and the fund spend (`$AB3E-$AB8C`), compared with the thresholds at `$B154` (`$AB9C`; sim-port.md, screens.md F5) | V static |
 | $14472 (long) | invention bits (bit 16 = morale bonus; others unlock buildings) | V |
 | $14476 | invention bits set by $AB0C from table $B214 | V |
-| $1447A | message index drawn at (35,104) on the research screen (`$D7A0-$D7C2`), written from table `$B1CC` + 4 x item when the picture at sectors `$34C-$367` is loaded (`$DF70-$DF9E`) | V static (mechanics) |
+| $1447A | message index drawn at (35,104) on the research screen (`$D7A0-$D7C2`), written from table `$B1CC` + 4 x item when the picture at sectors `$34C-$367` is loaded (`$DF70-$DF9E`); the remake writes it in `MapScene.announceInvention` | V static (mechanics) |
 | thresholds $B154 | 500,1000,2000,4000,6500,9000,11500,14000,16500 (tech level steps) | V |
 
 ### 3.5 Power and environment

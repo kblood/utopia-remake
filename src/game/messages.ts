@@ -139,13 +139,14 @@ export class Messages {
 
   /**
    * Posts a string-table message and says where it went: the message line (its 200 frames are set here), a log entry (`$5A8C`), or
-   * nothing (an empty string). A log entry sets the log's idle timer, not the line's.
+   * nothing (an empty string). A log entry sets the log's idle timer, not the line's. `toLog` overrides the choice by index, for a
+   * string the original shows in both places.
    */
-  post(index: number): PostedAs {
+  post(index: number, toLog = LOG_INDICES.has(index)): PostedAs {
     this.observer?.(index);
     const text = this.strings.get(index);
     if (text.length === 0) return "none";
-    if (!LOG_INDICES.has(index)) {
+    if (!toLog) {
       this.lineText = text;
       this.lineLeft = LINE_FRAMES;
       return "line";

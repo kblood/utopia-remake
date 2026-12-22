@@ -14,13 +14,13 @@ import { MAP_HEIGHT, MAP_WIDTH, TILE_ID_MASK, TILE_WIDTH, type Tile } from "../d
 import { Screen, SCREEN_WIDTH } from "../gfx/screen.js";
 import { isKeyUpToken, type Input } from "./intro.js";
 import type { GameStrings } from "../data/gamestrings.js";
-import { readFlagTable, readInventionText, readLightIcons, readWeights } from "../data/gameimage.js";
+import { readFlagTable, readInvention, readLightIcons, readWeights } from "../data/gameimage.js";
 import { Builder } from "./build.js";
 import { Controls, MODE_ICON } from "./controls.js";
 import { mapPointerPoint, type PointerPoint } from "./pointer-input.js";
 import { fillLogPanel, LINE_BAND, LINE_ERASE_BAND, logPanelPattern, Messages, type PostedAs } from "./messages.js";
 import { captureCheckpoint, CheckpointRecorder, type CheckpointOptions, type CheckpointRecorderOptions, type CheckpointSource, type RuntimeCheckpoint } from "./checkpoint.js";
-import { MainLoop } from "./main-loop.js";
+import { MainLoop, MENU_EXIT_VBLS } from "./main-loop.js";
 import { restoreMapBackground } from "./map-background.js";
 import { loadCombatTables } from "../data/combat.js";
 import { EnemySystem, type EnemyHooks } from "./enemies.js";
@@ -55,6 +55,7 @@ const OVERLAY_PANEL_FIRST_ROW = 22;
 const OVERLAY_PANEL_WIDTH = 48;
 const ANIMATED_FLAG = 0x400;
 const A_POWER_LEVEL = 0x144c8;
+const LAST_INVENTION = 0x1447a; // word: string index of the last announced invention's name
 // A finished ship is announced by four button clicks, 11 frames apart ($4128-$414C).
 const LAUNCH_CLICKS = 4;
 const CLICK_FRAMES = 11;
@@ -431,8 +432,8 @@ export class MapScene {
     };
   }
 
-  // $4692 for the Earth tank requisition: removes the first unit (the original walks its list in slot order) without a
-  // blast (bit 5 of $156A9 is not set, so $4732 does not call $1237C). The counts and morale belong to Sim.
+  // $4692 for the Earth tank requisition: frees the first unit's slot (the original walks its list in slot order). Sim does the counts
+  // and the morale, blasts when a stale mark is due, and then has the cell released ($46B8/$46BC).
   private destroyFirstUnit(): DestroyedUnit | null {
     const layer = this.objects;
     if (!layer) {
@@ -441,8 +442,8 @@ export class MapScene {
     }
     const unit = layer.units.units[0];
     if (!unit) return null;
-    layer.removeUnit(unit);
-    return { type: unit.type, x: unit.x, y: unit.y };
+    layer.units.vacate(unit);
+    return { type: unit.type, x: unit.x, y: unit.y, release: (keepOccupied) => layer.units.release(unit, keepOccupied) };
   }
 
   // $1237C, the one blast routine (units.md section 6, sfx.md): the window test is the 8x8 view at ($144E4, $144E6).
@@ -510,10 +511,10 @@ export class MapScene {
   private inPostWait = false;
   private postWaitChanged = false;
 
-  // $DF5A: a new invention. The original opens a picture dialog; here the description from table
-  // $B1CC (word pair per invention: title, description) goes to the message log.
+  // $DF9E: a new invention stores the string index of its name in `$1447A`, which F5 draws ($D7A0). The dialog itself
+  // ($DF5A) is `InventionScene`, opened by the game; nothing goes to the message log.
   announceInvention(bit: number): void {
-    this.messages.push(readInventionText(this.disk, bit));
+    this.world.state.setWord(LAST_INVENTION, readInvention(this.disk, bit).title);
   }
 
   /**
@@ -592,8 +593,8 @@ export class MapScene {
     }
   }
 
-  // One 50 Hz video update. The first pass after fresh entry or modal exit runs before this update's VBL-side work;
-  // normal passes run after their preceding VBL. The outer-loop phase is suspended in the modal menu.
+  // One 50 Hz video update. The first pass after fresh entry runs before this update's VBL-side work;
+  // normal passes, the first one after the build menu included, run after their preceding VBL. The outer-loop phase is suspended in the modal menu.
   update(input: Input): void {
     // A change made before this update (the in-game EXIT's `returnToSelectMode`) is painted by this update's own pass draw.
     this.controls.takeModeIconChanged();
@@ -608,7 +609,7 @@ export class MapScene {
     let completed = false;
     let passBoundary = false;
     if (immediatePass) {
-      // Fresh entry and modal exit return to `$157BC` without first waiting for VBL. The pass body and draw/date work
+      // Fresh entry and a disk-menu exit reach `$157BC` without first waiting for VBL. The pass body and draw/date work
       // happen before the first VBL-side countdown update below.
       completed = this.loop.runImmediatePass();
       if (completed) this.loopPass();
@@ -620,11 +621,12 @@ export class MapScene {
     if (this.controls.menuVisible) {
       // `$B3D8` repeatedly calls `$50B2` without a VBL wait. The browser receives input once per video update, so poll the
       // modal menu at that cadence instead of waiting for the normal simulation-pass boundary. No simulation pass runs;
-      // when the modal returns to the outer loop, queue its next pass for the next browser video update.
+      // this update stands for the VBL `$B628` waits for before it clears the freeze (`$B676`), so it is not counted. The original
+      // then draws before it reaches `$157BC`, and the countdown runs meanwhile: the next pass follows MENU_EXIT_VBLS later.
       this.controls.update({ ...input, keys: [] });
       this.sawLeft = false;
       this.sawRight = false;
-      if (!this.controls.menuVisible) this.loop.resumeWithImmediatePass();
+      if (!this.controls.menuVisible) this.loop.resumeAfterVbls(this.controls.mode === "build" ? MENU_EXIT_VBLS.pending : MENU_EXIT_VBLS.nothing);
       // The exit's prompt line is posted in this update and drawn in this update (presentMessageLine, below). The remake ticks the
       // line timer in messages.update() of this same update, but a poll-posted line is first ticked on the next update (the draw
       // comes before its first tick). The hold makes the exit's line match that: 200 frames, first tick on the next update.
@@ -648,7 +650,7 @@ export class MapScene {
     } else if (this.controls.menuVisible) {
       this.drawModal();
     } else if (modalAtStart) {
-      // Menu exit (`$B628`): the pre-menu frame is shown again at once; the next update runs the queued pass. The exit
+      // Menu exit (`$B628`): the pre-menu frame is shown again at once; the next pass follows MENU_EXIT_VBLS later. The exit
       // redraws the command buttons from the `$5DDA` images in the displayed bitmap before it returns (`$B638`).
       this.screen.pixels.set(this.screenBuffers[this.activeScreenBuffer]);
       if (this.controls.commandButtonImagesFromTable) this.controls.drawCommandButtonImages(this.screen);
@@ -725,7 +727,7 @@ export class MapScene {
   private passBody(): void {
     if (this.objects) {
       this.objects.paused = this.sim.paused;
-      this.objects.update();
+      this.objects.update({ x: this.scrollX, y: this.scrollY });
     }
     this.sim.pass();
     // `$157D4` calls `$6936` after `$333A` has updated objects and the spawner, but before `$6540` draws the map.
@@ -917,7 +919,8 @@ export class MapScene {
     let line = false;
     const queued = this.sim.messages.splice(0);
     for (const index of queued) {
-      if (this.messages.push(index)) line = true;
+      // String 0 is the build prompt on the line; from the sim it is the crime event's empty result, posted by `$5A8C` (`$10CAC`).
+      if (this.messages.post(index, index === 0 ? true : undefined) === "line") line = true;
       if (ALERT_MESSAGES.has(index)) this.playSfx(SFX.ALERT);
     }
     return { count: queued.length, line };

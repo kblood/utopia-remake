@@ -25,7 +25,8 @@ import {
   type DrawKind,
 } from "./draw-list.js";
 import { EffectPool, EFFECT_START, MAX_EFFECTS, type Effect } from "./effect-pool.js";
-import type { EnemySystem } from "./enemies.js";
+import { enemyDrawable, type Enemy, type EnemySystem } from "./enemies.js";
+import type { FleetRecord } from "./sim-ships.js";
 import { UnitSystem, type Unit, type UnitHooks } from "./units.js";
 
 export { EFFECT_START, MAX_EFFECTS, type Effect };
@@ -103,7 +104,23 @@ export interface DrawEntry {
   readonly lift: number;
   /** The record behind the entry (tank, ship, enemy, effect slot record, or a shared marker for the specials). */
   readonly ref?: object;
+  /** Record slot of an entry a pass listed: the original entry points at the slot, so type, frame and offsets are read at draw time. */
+  readonly slot?: number;
 }
+
+/** The record fields `$6540`/`$3768` read through an entry's pointer when the entry is drawn. */
+interface LiveRecord {
+  readonly type: number;
+  readonly frame: number;
+  readonly anim: number;
+  readonly dx: number;
+  readonly dy: number;
+  /** The record in the slot; null when it is free (`$4732` cleared the type byte): nothing is blitted (`$377E`). */
+  readonly ref: object | null;
+}
+
+/** The slotted sources of `$333A`, in list order. */
+type SlotKind = "tank" | "ship" | "ground" | "air" | "effect";
 
 /** What a right click can pick: the screen position (left edge x, bottom row y) of an admitted entry, in draw-list order. */
 export interface Pickable {
@@ -144,6 +161,21 @@ function anchorY(vx: number, vy: number): number {
   return 39 + 8 * (vx + vy);
 }
 
+type SlotRecord = Unit | FleetRecord | Enemy | Effect;
+
+// The drawable of one slotted record. A dead record keeps its fields: `$4732` clears only type, cell, hit points and control.
+function drawableOf(kind: SlotKind, record: SlotRecord): Drawable {
+  if (kind === "effect") {
+    const e = record as Effect;
+    return { type: e.type, x: e.x, y: e.y, frame: e.frame, lift: e.lift, ref: e };
+  }
+  if (kind === "tank") {
+    const u = record as Unit;
+    return { type: u.type, x: u.x, y: u.y, dx: u.dx, dy: u.dy, frame: u.dir, ref: u };
+  }
+  return enemyDrawable(kind, record as Enemy | FleetRecord);
+}
+
 export class ObjectLayer {
   readonly units: UnitSystem;
   readonly markers: Marker[] = Array.from({ length: MARKER_COUNT }, (_, i) => ({ type: i + 1, x: 0, y: NO_MARKER }));
@@ -174,6 +206,13 @@ export class ObjectLayer {
   private passGate: FrameGate | null = null;
   /** `$142A0`: number of original (non-remake-extra) entries built for the current `$333A` pass. */
   private originalPassDrawCount = 0;
+  /** Entries of the slotted sources that the running pass has listed so far; null outside a pass that lists. */
+  private listing: { readonly x: number; readonly y: number; readonly entries: DrawEntry[] } | null = null;
+  /**
+   * The list of the last completed pass (`$2954A`), sorted, with the view it was built for. It is what the pass draws and what a
+   * right click scans (`$3F1E`) until the next pass. Null before the first pass and after a gate refresh without a pass. Not saved.
+   */
+  private passList: { readonly x: number; readonly y: number; readonly entries: readonly DrawEntry[] } | null = null;
 
   get passDrawCount(): number {
     return this.originalPassDrawCount;
@@ -236,26 +275,61 @@ export class ObjectLayer {
   // The pass clock ($144C9) advances on every pass, also while paused (observed). Disk.1 checks pause bit 2 before
   // the tank step ($3394), ship step ($3414), enemy-ground step ($34A6), enemy-air step ($350E) and effect countdown
   // ($3574); the remake's early return keeps those entities fixed while still advancing the shared pass clock.
-  update(): void {
+  //
+  // With `view` (the window origin) the pass also builds the draw list as `$333A` does: a record is listed when it is stepped. One
+  // killed later in the pass keeps its entry (it counts, opens the gate and takes part in the sort, but paints nothing), and one
+  // that appears after its source's loop (a spawn at `$1187C`, a meteor's blasts) is first listed by the next pass.
+  update(view?: { readonly x: number; readonly y: number }): void {
+    this.listing = null;
     if (this.paused) {
       this.units.clock.advance();
       return;
     }
-    this.units.tick();
-    this.enemies?.pass(this.units.clock);
+    if (view) this.listing = { x: view.x, y: view.y, entries: [] };
+    this.stepSource("tank", () => this.units.tick());
+    this.enemies?.pass(this.units.clock, (kind, step) => this.stepSource(kind, step));
     // Effects ($333A): slots ascending, byte +5 counts down, a slot is freed once it goes below 0 (holes stay holes).
-    this.pool.tick();
+    this.stepSource("effect", () => this.pool.tick());
+  }
+
+  // Runs one source's loop and lists its records. Listing after the whole loop equals the original's step-and-list per record: no
+  // unit kills a later one of its own source. A record that removed itself in its own step (walk-off, kamikaze, missile) is still
+  // listed: `$4732` has cleared its type and its cell, so `$3694` sees cell (0, 0). An expired effect is not (`$3592`).
+  private stepSource(kind: SlotKind, step: () => void): void {
+    const listing = this.listing;
+    if (!listing) return step();
+    const slots = this.sourceSlots(kind);
+    const before = slots.slice();
+    step();
+    slots.forEach((record, slot) => {
+      const d = record ?? (kind === "effect" ? null : before[slot]);
+      if (!d) return;
+      const entry = this.entryOf({ ...drawableOf(kind, d), ...(record ? {} : { x: 0, y: 0 }) }, kind, listing.x, listing.y, slot);
+      if (entry) listing.entries.push(entry);
+    });
+  }
+
+  private sourceSlots(kind: SlotKind): readonly (SlotRecord | null)[] {
+    switch (kind) {
+      case "tank": return this.units.slots;
+      case "ship": return this.enemies?.sim.fleet.slots ?? [];
+      case "ground": return this.enemies?.groundSlots ?? [];
+      case "air": return this.enemies?.airSlots ?? [];
+      case "effect": return this.pool.slots;
+    }
+  }
+
+  /** @internal what the entry's pointer yields now: the record in its slot, or the cleared one. */
+  live(e: DrawEntry): LiveRecord {
+    if (e.slot === undefined) return { type: e.type, frame: e.frame, anim: e.anim, dx: e.dx, dy: e.dy, ref: e.ref ?? e };
+    const kind = e.kind as SlotKind;
+    const record = this.sourceSlots(kind)[e.slot] ?? null;
+    const d = record ? drawableOf(kind, record) : e;
+    return { type: d.type, frame: d.frame ?? 0, anim: d.anim ?? 0, dx: d.dx ?? 0, dy: d.dy ?? 0, ref: record };
   }
 
   spawnEffect(type: number, x: number, y: number, lift = 0): boolean {
     return this.pool.spawn(type, x, y, lift);
-  }
-
-  // Silent removal of an own unit from the map and its cell marks: `$4692` without a blast. The Earth tank requisition
-  // ($11280 -> $4692) uses it; `$4732` calls `$1237C` only when the attacker set bit 5 of `$156A9`, which the requisition
-  // never does. A unit destroyed in combat goes through `EnemySystem.destroyTank` (counts, morale, blast hook) instead.
-  removeUnit(unit: Unit): void {
-    this.units.remove(unit);
   }
 
   // Keys 1-8 ($3202): a pin already standing on the cell is removed (whatever its number), otherwise
@@ -305,34 +379,49 @@ export class ObjectLayer {
    */
   admitted(scrollX: number, scrollY: number): DrawEntry[] {
     const out: DrawEntry[] = [];
-    const flagsOf = (kind: DrawKind): number => SOURCE_ORDER.find((s) => s.kind === kind)?.flags ?? 0;
-    const add = (kind: DrawKind, type: number, x: number, y: number, dx: number, dy: number, frame: number, anim: number, lift: number, ref?: object): void => {
-      const vx = x - scrollX;
-      const vy = y - scrollY;
-      if (!ObjectLayer.shown(type, vx, vy, dx, dy, frame)) return;
-      out.push({ kind, order: orderKey(vx, vy), flags: flagsOf(kind), vx, vy, type, frame, anim, dx, dy, lift, ref });
+    const add = (kind: DrawKind, d: Drawable): void => {
+      const entry = this.entryOf(d, kind, scrollX, scrollY);
+      if (entry) out.push(entry);
     };
-    for (const u of this.units.units) add("tank", u.type, u.x, u.y, u.dx, u.dy, u.dir, 0, 0, u);
+    for (const u of this.units.units) add("tank", drawableOf("tank", u));
     const drawables = this.enemies?.drawables() ?? [];
     for (const kind of ["ship", "ground", "air"] as const) {
       for (const d of drawables) {
-        if (d.kind === kind) add(kind, d.type, d.x, d.y, d.dx ?? 0, d.dy ?? 0, d.frame ?? 0, d.anim ?? 0, d.lift ?? 0, d.ref);
+        if (d.kind === kind) add(kind, d);
       }
     }
     for (const e of this.pool.slots) {
-      if (e !== null) add("effect", e.type, e.x, e.y, 0, 0, e.frame, 0, e.lift, e);
+      if (e !== null) add("effect", drawableOf("effect", e));
     }
+    return out.concat(this.admittedSpecials(scrollX, scrollY));
+  }
+
+  // The tail of the list: alien, meteor, then the remake's extras.
+  private admittedSpecials(scrollX: number, scrollY: number): DrawEntry[] {
+    const out: DrawEntry[] = [];
+    const add = (kind: DrawKind, d: Drawable): void => {
+      const entry = this.entryOf(d, kind, scrollX, scrollY);
+      if (entry) out.push(entry);
+    };
     // The alien apparition ($144A8): same anchor / offset / visibility / clip as every other object, except that the $3604
     // insertion block lowers its y anchor by 13 (ALIEN_ANCHOR_Y_ADJUST, static trace).
     const a = this.apparition?.();
-    if (a) add("alien", a.type, a.x, a.y, a.dx ?? 0, a.dy ?? 0, a.frame ?? 0, a.anim ?? 0, (a.lift ?? 0) + ALIEN_ANCHOR_Y_ADJUST, ALIEN_REF);
+    if (a) add("alien", { ...a, lift: (a.lift ?? 0) + ALIEN_ANCHOR_Y_ADJUST, ref: ALIEN_REF });
     // The meteor ($1449C): ordinary anchor, offset (+3/+4), lift (+6, the countdown) and window-edge rule, no extra y adjustment.
     const m = this.meteor?.();
-    if (m) add("meteor", m.type, m.x, m.y, m.dx ?? 0, m.dy ?? 0, m.frame ?? 0, m.anim ?? 0, m.lift ?? 0, METEOR_REF);
-    for (const d of this.extra.concat(drawables.filter((x) => x.kind === undefined))) {
-      add("extra", d.type, d.x, d.y, d.dx ?? 0, d.dy ?? 0, d.frame ?? 0, d.anim ?? 0, d.lift ?? 0, d.ref);
-    }
+    if (m) add("meteor", { ...m, ref: METEOR_REF });
+    for (const d of this.extra.concat((this.enemies?.drawables() ?? []).filter((x) => x.kind === undefined))) add("extra", d);
     return out;
+  }
+
+  // The list entry of one record, or null when `$3694` does not show it.
+  private entryOf(d: Drawable, kind: DrawKind, scrollX: number, scrollY: number, slot?: number): DrawEntry | null {
+    const { type, dx = 0, dy = 0, frame = 0, anim = 0, lift = 0, ref } = d;
+    const vx = d.x - scrollX;
+    const vy = d.y - scrollY;
+    if (!ObjectLayer.shown(type, vx, vy, dx, dy, frame)) return null;
+    const flags = SOURCE_ORDER.find((s) => s.kind === kind)?.flags ?? 0;
+    return { kind, order: orderKey(vx, vy), flags, vx, vy, type, frame, anim, dx, dy, lift, ref, slot };
   }
 
   /** The admitted entries after the `$4860` sort: the order the frame (and the pick scan) walks them. Pure; no game state is read beyond the lists. */
@@ -372,7 +461,11 @@ export class ObjectLayer {
    * input poll. Modal build-menu loops do not call this and therefore keep the previous pass's value.
    */
   preparePassGate(scrollX: number, scrollY: number): FrameGate {
-    const list = this.drawList(scrollX, scrollY);
+    // After a listing pass the list is the one built while the records were stepped; the alien and meteor blocks follow them.
+    const listed = this.listing !== null && this.listing.x === scrollX && this.listing.y === scrollY ? this.listing.entries : null;
+    this.listing = null;
+    const list = listed ? sortDrawList(listed.concat(this.admittedSpecials(scrollX, scrollY))) : this.drawList(scrollX, scrollY);
+    this.passList = listed ? { x: scrollX, y: scrollY, entries: list } : null;
     // `$333A` builds the original 12-byte entries before `$4860` sorts them. Remake-only `extra` sprites are
     // appended for presentation and do not consume an original list slot or affect `$142A0`.
     this.originalPassDrawCount = list.reduce((count, entry) => count + (entry.kind === "extra" ? 0 : 1), 0);
@@ -380,9 +473,15 @@ export class ObjectLayer {
     return this.passGate;
   }
 
-  /** One redraw: builds and sorts the list; diagnostics compute a live gate unless an explicit snapshot is supplied. */
+  // The entries of the view: the last pass's list when it was built for this origin, otherwise the records as they are now.
+  private currentList(scrollX: number, scrollY: number): readonly DrawEntry[] {
+    const pass = this.passList;
+    return pass && pass.x === scrollX && pass.y === scrollY ? pass.entries : this.drawList(scrollX, scrollY);
+  }
+
+  /** One redraw: takes the pass's sorted list (or builds one); diagnostics compute a live gate unless an explicit snapshot is supplied. */
   beginFrame(scrollX: number, scrollY: number, gateOverride?: FrameGate): FramePass {
-    const list = this.drawList(scrollX, scrollY);
+    const list = this.currentList(scrollX, scrollY);
     return new FramePass(this, list, gateOverride ?? this.gate(list, scrollX, scrollY), scrollX, scrollY);
   }
 
@@ -439,11 +538,11 @@ export class ObjectLayer {
    */
   pickables(scrollX: number, scrollY: number): Pickable[] {
     const out: Pickable[] = [];
-    for (const e of this.drawList(scrollX, scrollY)) {
+    for (const e of this.currentList(scrollX, scrollY)) {
       // Extras are outside the traced list: only those that carry a record take part (as before).
       if (e.kind === "extra" && !e.ref) continue;
       // An unclassifiable entry still blocks: give it itself as the reference so the scan reports a hit that no order can use.
-      out.push({ x: anchorX(e.vx, e.vy) + e.dx, y: anchorY(e.vx, e.vy) - 1 + e.dy - e.lift, ref: e.ref ?? e, kind: e.kind });
+      out.push({ x: anchorX(e.vx, e.vy) + e.dx, y: anchorY(e.vx, e.vy) - 1 + e.dy - e.lift, ref: this.live(e).ref ?? e, kind: e.kind });
     }
     return out;
   }
@@ -519,15 +618,17 @@ export class FramePass {
   /** Draws the entries the cursor yields for view cell (vx, vy), each after its own neighbour redraw when flag bit 0 asks for it. */
   drawAfterCell(screen: Screen, vx: number, vy: number): void {
     for (const e of this.cursor.turn(orderKey(vx, vy), this.gate.open)) {
-      if ((e.flags & FLAG_NEIGHBOURS) !== 0 && (e.dx !== 0 || e.dy !== 0)) this.drawNeighbours(e);
-      this.layer.blit(screen, e.type, e.frame, e.anim, e.vx, e.vy, e.dx, e.dy, e.lift);
+      // The entry fixes the position; `$6606`-`$6618` and `$377A`-`$37B2` read the rest from the record when it is drawn.
+      const live = this.layer.live(e);
+      if ((e.flags & FLAG_NEIGHBOURS) !== 0 && (live.dx !== 0 || live.dy !== 0)) this.drawNeighbours(e, live.frame);
+      if (live.ref !== null) this.layer.blit(screen, live.type, live.frame, live.anim, e.vx, e.vy, e.dx, e.dy, e.lift);
     }
   }
 
   // The flat tiles in front of a moving entry are drawn right before it so it appears on top of them; each is marked so the
   // normal cell loop skips it later. An already marked neighbour is left alone; the mark never hides objects.
-  private drawNeighbours(e: DrawEntry): void {
-    for (const [ox, oy] of neighbourOffsets(e.frame)) {
+  private drawNeighbours(e: DrawEntry, facing: number): void {
+    for (const [ox, oy] of neighbourOffsets(facing)) {
       const nx = e.vx + ox;
       const ny = e.vy + oy;
       if (nx < 0 || nx >= VIEW || ny >= VIEW || ny < 0) continue;

@@ -97,6 +97,9 @@ export class TradeScreen extends PanelScene {
   private entry: NumberEntry | null = null;
   private target: TradeEntry | null = null;
   private child: ScreenScene | null = null;
+  // $CCBC sets the text colour $156AB to $15 after the first draw of the labels, and `$D084` draws the prompt without
+  // changing it: the prompt is highlighted from the first entry until the window is opened again.
+  private prompted = false;
 
   constructor(ctx: ScreenContext, ui?: Ui) {
     super(ctx, (ui ?? new Ui(ctx.disk, ctx.strings)).readWindow(0xeece), BUTTON_TABLE.trade, ui);
@@ -133,6 +136,11 @@ export class TradeScreen extends PanelScene {
 
   protected override onClick(): void {
     if (this.entry) return;
+    this.openEntry();
+    if (this.entry) this.prompted = true;
+  }
+
+  private openEntry(): void {
     const { x, y } = this.pointer;
     if (y >= 0x7c) {
       if (y >= 0x8f) return;
@@ -192,7 +200,7 @@ export class TradeScreen extends PanelScene {
     const labels = ui.readLabels(0xeed6);
     this.labels(screen, labels.filter((l) => l.index !== 57), COLOR.text);
     const prompt = labels.find((l) => l.index === 57);
-    if (prompt) ui.str(screen, this.promptIndex(), prompt.x, prompt.y, COLOR.text);
+    if (prompt) ui.str(screen, this.promptIndex(), prompt.x, prompt.y, this.prompted ? COLOR.highlight : COLOR.text);
     const weights = Array.from({ length: ITEMS }, (_, i) => ui.image.long(WEIGHTS + 4 * i));
     ui.numbers(screen, weights, 80, 0x36, 4);
     const column = (address: number) => Array.from({ length: ITEMS }, (_, i) => s.long(address + 4 * i));
@@ -268,6 +276,9 @@ export class MarketScreen extends PanelScene {
   private mode: MarketMode = "buy";
   private wait = 0;
   private prices: number[];
+  // The numbers on screen. The original draws them only at $D18E (window opened, item selected, result hold over), so a
+  // deal shows in the columns and the money after the 76 VBLs of the result message, not during them.
+  private shown: { stock: number[]; supply: number[]; demand: number[]; money: number } = { stock: [], supply: [], demand: [], money: 0 };
 
   constructor(ctx: ScreenContext, ui?: Ui) {
     super(ctx, (ui ?? new Ui(ctx.disk, ctx.strings)).readWindow(0xef2e), BUTTON_TABLE.market, ui);
@@ -283,6 +294,13 @@ export class MarketScreen extends PanelScene {
   private reset(): void {
     this.selected = -1;
     this.say(166);
+    this.refreshNumbers();
+  }
+
+  // $D1A4-$D27A.
+  private refreshNumbers(): void {
+    const column = (address: number) => Array.from({ length: ITEMS }, (_, i) => this.state.long(address + 4 * i));
+    this.shown = { stock: column(TRADE.fuelCopy), supply: column(TRADE.supply), demand: column(TRADE.demand), money: Math.min(moneyOf(this.state), 999999) };
   }
 
   private say(first: number, second = -1): void {
@@ -316,6 +334,7 @@ export class MarketScreen extends PanelScene {
     else {
       this.selected = index - 2;
       this.say(167);
+      this.refreshNumbers();
     }
     return "running";
   }
@@ -351,8 +370,9 @@ export class MarketScreen extends PanelScene {
     this.entry = new NumberEntry(0x96, 0x87, 4, 6);
   }
 
+  // $D326: the refusal goes to the lower line ($D60C with a0 = 0); the upper line is erased.
   private refuse(message: number): void {
-    this.say(message);
+    this.say(-1, message);
     this.hold();
   }
 
@@ -396,7 +416,7 @@ export class MarketScreen extends PanelScene {
     const supplyAt = TRADE.supply + 4 * item;
     const units = Math.min(quantity, s.long(supplyAt));
     const cost = mulu(this.prices[item], units);
-    if (((cost - moneyOf(s)) | 0) >= 0) return { first: strings.get(176), second: [] };
+    if (((cost - moneyOf(s)) | 0) >= 0) return { first: [], second: strings.get(176) }; // $D386 -> $D326: a refusal, lower line
     let added: number;
     let full: boolean;
     if (item === 0) {
@@ -450,17 +470,15 @@ export class MarketScreen extends PanelScene {
   }
 
   protected drawContent(screen: Screen): void {
-    const s = this.state;
     const ui = this.ui;
     this.labels(screen, ui.readLabels(0xef36), COLOR.text);
     const weights = Array.from({ length: ITEMS }, (_, i) => ui.image.long(WEIGHTS + 4 * i));
-    const column = (address: number) => Array.from({ length: ITEMS }, (_, i) => s.long(address + 4 * i));
     ui.numbers(screen, weights, 0x48, 0x38, 4);
-    ui.numbers(screen, column(TRADE.fuelCopy), 0x6d, 0x38, 6);
+    ui.numbers(screen, this.shown.stock, 0x6d, 0x38, 6);
     ui.numbers(screen, this.prices, 0x96, 0x38, 3);
-    ui.numbers(screen, column(TRADE.supply), 0xb5, 0x38, 4);
-    ui.numbers(screen, column(TRADE.demand), 0xd4, 0x38, 4);
-    ui.numbers(screen, [Math.min(moneyOf(s), 999999)], 0x36, 0x78, 6);
+    ui.numbers(screen, this.shown.supply, 0xb5, 0x38, 4);
+    ui.numbers(screen, this.shown.demand, 0xd4, 0x38, 4);
+    ui.numbers(screen, [this.shown.money], 0x36, 0x78, 6);
     ui.text(screen, this.lines[0], LINE_1.x, LINE_1.y, COLOR.highlight);
     ui.text(screen, this.lines[1], LINE_2.x, LINE_2.y, COLOR.highlight);
     this.entry?.draw(ui, screen);

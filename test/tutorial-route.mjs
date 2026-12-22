@@ -58,7 +58,7 @@ globalThis.localStorage = {
 const { Screen } = await import("../dist/gfx/screen.js");
 const { decodePicture, PICTURES } = await import("../dist/data/picture.js");
 const { Game } = await import("../dist/game/game.js");
-const { DISK_BUTTON, DISK_MENU_BUTTONS } = await import("../dist/game/disk-menu.js");
+const { DISK_BUTTON, DISK_MENU_BUTTONS, TUTORIAL_LOADED_FRAMES, TUTORIAL_LOADING_FRAMES } = await import("../dist/game/disk-menu.js");
 const { SYS } = await import("../dist/game/sim.js");
 const { A } = await import("../dist/game/state.js");
 
@@ -117,11 +117,17 @@ idle();
 passBoot(game);
 check("the boot session reaches the boot disk menu", game.stage === "disk" && game.map === null);
 
-// `$80C8` ends with `bra $802C`, so icon 6 enters the tutorial at once (no EXIT click). The pass-top comparator needs the state before
+// `$80C8` ends with `bra $802C`, so icon 6 enters the tutorial by itself (no EXIT click). The pass-top comparator needs the state before
 // the first pass: a probe built by the same routine (`tutorialScene`) before the click stands in for the held scene of the old model.
 const held = { index: EXPECTED.scenario, map: game.tutorialScene() };
 iconClick(DISK_BUTTON.tutorial);
-check("icon 6 enters the tutorial at once (boot session: no held scene, map frame)", game.stage === "map" && game.heldScene === null && game.scenario === EXPECTED.scenario && game.map !== null);
+const promptNow = () => game.diskMenu?.promptIndex;
+check("the click prints $191 (Loading Tutorial..) and stays on the picture", game.stage === "disk" && promptNow() === 0x191, `prompt ${promptNow()}`);
+let loading = 0;
+while (promptNow() === 0x191 && loading < 100) { idle(); loading++; }
+check("$191 is up for its frames, then $8B (Scenario loaded) replaces it ($810A)", loading === TUTORIAL_LOADING_FRAMES && promptNow() === 0x8b && game.stage === "disk", `after ${loading}: ${promptNow()}`);
+for (let n = 0; n < TUTORIAL_LOADED_FRAMES; n++) idle();
+check("icon 6 enters the tutorial by itself (boot session: no held scene, map frame)", game.stage === "map" && game.heldScene === null && game.scenario === EXPECTED.scenario && game.map !== null);
 
 const state = held.map.world.state;
 const flags = held.map.sim.sysFlags;

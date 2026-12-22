@@ -224,8 +224,8 @@ function boot(fillA, fillB, extraOptions = {}) {
 // ---- 3b. restored ship descent completes at its saved cell ($43BC-$4406) ----------------------------------------------
 {
   const fillA = (a) => {
-    // A mode-8 save has no serialized $1424C pointer pair. Keep +$14 deliberately stale/different to prove landing
-    // derives the completion cell from the saved x/y, then replaces the live reservation with that cell.
+    // This image holds a zero $1424C (a state in which no landing ever stored the pair): the landing falls back to the
+    // saved x/y. Keep +$14 deliberately stale/different to prove it is not the source and is replaced.
     putShip(a, 6, { type: 13, x: 10, y: 10, dir: 2, mode: 8, lift: 2, fuel: 100, ptr: ptr(11, 10) });
     setWordCell(a, 10, 10, 0x6123); setFlagCell(a, 10, 10, 0x38);
     setWordCell(a, 11, 10, AIR_LAYER | 0x0123); setFlagCell(a, 11, 10, FLAG_SHIP | 0x20);
@@ -243,6 +243,20 @@ function boot(fillA, fillB, extraOptions = {}) {
   check("after landing, $4732 releases the landing cell rather than the stale saved +$14 cell",
     v.world.cells[mapIndex(10, 10)] === 0x0123 && v.world.cellFlags[cellFlagIndex(10, 10)] === 0x30 &&
     v.world.cells[mapIndex(11, 10)] === (AIR_LAYER | 0x0123) && v.world.cellFlags[cellFlagIndex(11, 10)] === (FLAG_SHIP | 0x20));
+}
+
+// The pair $1424C/$14250 lies in area B, so a save made during a descent carries it: the touchdown uses the saved cell.
+{
+  const fillA = (a) => {
+    putShip(a, 6, { type: 13, x: 10, y: 10, dir: 2, mode: 8, lift: 2, fuel: 100, ptr: ptr(10, 10) });
+    setWordCell(a, 10, 10, AIR_LAYER | 0x0123); setFlagCell(a, 10, 10, FLAG_SHIP);
+    setWordCell(a, 14, 12, AIR_LAYER | 0x0123); setFlagCell(a, 14, 12, FLAG_SHIP);
+  };
+  const { v } = boot(fillA, (b) => { setShipCount(1)(b); put32(b, offB(0x1424c), ptr(14, 12)); });
+  v.enemySystem.pass(v.tanks.clock);
+  check("restored landing with a saved $1424C pair marks the cell it names (another ship's landing)",
+    v.sim.fleet.slots[6].mode === 0 && v.world.cells[mapIndex(14, 12)] === 0x4123 && v.world.cellFlags[cellFlagIndex(14, 12)] === FLAG_OWN &&
+    v.world.cells[mapIndex(10, 10)] === (AIR_LAYER | 0x0123) && v.world.cellFlags[cellFlagIndex(10, 10)] === FLAG_SHIP);
 }
 
 // ---- 4. restored missiles: current occupant, daily $ACE2 ------------------------------------------------------------------

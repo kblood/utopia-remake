@@ -70,7 +70,7 @@ const disk2 = new Uint8Array(fs.readFileSync(d2));
 const { readScenarioRecords, loadTileSet } = await import("../dist/data/scenario.js");
 const { GameStrings } = await import("../dist/data/gamestrings.js");
 const { Game } = await import("../dist/game/game.js");
-const { DISK_BUTTON, DISK_MENU_BUTTONS } = await import("../dist/game/disk-menu.js");
+const { DISK_BUTTON, DISK_MENU_BUTTONS, TUTORIAL_LOADED_FRAMES, TUTORIAL_LOADING_FRAMES } = await import("../dist/game/disk-menu.js");
 const { A, PERIOD } = await import("../dist/game/state.js");
 
 const records = readScenarioRecords(disk2);
@@ -262,6 +262,7 @@ const endEclipse = (sim) => { while (sim["s"].byte(ECLIPSE_COUNT) !== 0) sim["ec
   iconClick(g, DISK_BUTTON.exit);
   check("the tail's EXIT is refused: no toggle", g.stage === "disk" && sim.tileExchange === false);
   iconClick(g, DISK_BUTTON.tutorial);
+  for (let n = 0; n < TUTORIAL_LOADING_FRAMES + TUTORIAL_LOADED_FRAMES; n++) g.update(idle); // `$80C8`: the loading prompts
   check("restart by the tutorial: the reset clears bit 6 and $144BB, the exit toggles nothing, parity stays 0", g.stage === "map" && g.map !== map && g.map.sim.gameOver === false && g.map.sim.tileExchange === false && (g.map.sim.sysFlags & ECLIPSE_FLAG) === 0 && g.map.sim["s"].byte(ECLIPSE_COUNT) === 0, `stage ${g.stage} parity ${g.map.sim.tileExchange}`);
 }
 

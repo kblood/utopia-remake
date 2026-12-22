@@ -197,6 +197,18 @@ function stepsToArrive(sys, unit, limit = 5000) {
 }
 
 {
+  // `lost` returning true: the removal's blast clobbered A6, so $46B8 misses the map word; the flag bit still goes.
+  const { cells, sys } = fresh(0, { lost: () => true });
+  let y = 2;
+  while (!sys.cellFree(MAP_WIDTH - 1, y)) y++;
+  const u = sys.spawn(UNIT_BASIC, MAP_WIDTH - 1, y, 0);
+  sys.order(u, 120, y);
+  stepsToArrive(sys, u, 2000);
+  check("walk-off with a clobbering blast: slot and flag freed, the occupied bit stays",
+    sys.units.length === 0 && (cells[y * MAP_WIDTH + MAP_WIDTH - 1] & OCCUPIED) !== 0 && sys.flags.every((f) => (f & 4) === 0));
+}
+
+{
   // The advanced unit may enter blocked cells with a tile id >= $88; the basic one may not.
   const { cells, sys } = fresh();
   const b = freeBlock(sys, 6, 3);

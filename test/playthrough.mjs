@@ -556,7 +556,7 @@ function playEntry(entry, slot) {
   if (entry.tutorial) {
     S = "tutorial";
     click(...icon(DISK_BUTTON.tutorial));
-    check(`${L}: the tutorial enters the map at once (no EXIT: $80C8 ends with bra $802C)`, stageNow() === "map" && session.game.scenario === 0 && (map().sim.sysFlags & (SYS.tutorialMode | SYS.noUnitBonus)) === (SYS.tutorialMode | SYS.noUnitBonus), `stage ${stageNow()}`);
+    check(`${L}: the tutorial enters the map by itself (no EXIT: $80C8 ends with bra $802C)`, stageNow() === "map" && session.game.scenario === 0 && (map().sim.sysFlags & (SYS.tutorialMode | SYS.noUnitBonus)) === (SYS.tutorialMode | SYS.noUnitBonus), `stage ${stageNow()}`);
   } else {
     pickFromDisk(entry.index);
     exitToMap(entry.index);

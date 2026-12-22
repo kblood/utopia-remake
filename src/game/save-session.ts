@@ -321,7 +321,7 @@ const SHIP_SPEC: Spec = {
 };
 const EFFECT_SPEC: Spec = { x: CELL_X, y: CELL_Y, frame: [0, EFFECT_START], lift: [-128, 255] };
 const EFFECT_TYPES: readonly number[] = [EFFECT_EXPLOSION, EFFECT_EXPLOSION_HIGH];
-const EXTRA_SPEC: Spec = { vx: SBYTE, vy: SBYTE, next: BYTE, turn: [0, 7], rx: [-1, MAP_WIDTH - 1], ry: [-1, MAP_HEIGHT - 1] };
+const EXTRA_SPEC: Spec = { vx: SBYTE, vy: SBYTE, next: BYTE, turn: BYTE, rx: [-1, MAP_WIDTH - 1], ry: [-1, MAP_HEIGHT - 1] };
 
 const invalid = (path: string, message: string): SessionError => ({ code: "invalid", path, message: `${path}: ${message}` });
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -406,6 +406,10 @@ function checkShip(value: unknown, path: string): SessionError | null {
   }
   const extraBad = checkInts(s.extra, EXTRA_SPEC, `${path}.extra`);
   if (extraBad) return extraBad;
+  // $FF is what $381E leaves in +$12: harmless in a missile and in a landed ship, which take a direction before they turn.
+  if (s.extra.turn > 7 && !(s.extra.turn === 0xff && (s.kind === "missile" || s.mode === 0))) {
+    return invalid(`${path}.extra.turn`, "must be a direction 0..7, or 255 for a missile or a landed ship");
+  }
   if ((s.extra.rx === -1) !== (s.extra.ry === -1)) return invalid(`${path}.extra.rx`, "rx and ry are both -1 (no reservation) or both a map cell");
   if (s.kind === "ship") return s.extra.target === null ? null : invalid(`${path}.extra.target`, "a ship follows no enemy slot");
   return checkSlotRef(s.extra.target, `${path}.extra.target`);

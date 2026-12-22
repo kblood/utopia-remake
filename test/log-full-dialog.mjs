@@ -241,7 +241,7 @@ if (!fs.existsSync(disk2Path)) {
     removeItem: (k) => void storage.delete(k),
   };
   const { Game } = await import("../dist/game/game.js");
-  const { DISK_BUTTON, DISK_MENU_BUTTONS } = await import("../dist/game/disk-menu.js");
+  const { DISK_BUTTON, DISK_MENU_BUTTONS, TUTORIAL_LOADED_FRAMES, TUTORIAL_LOADING_FRAMES } = await import("../dist/game/disk-menu.js");
   const { decodePicture, PICTURES } = await import("../dist/data/picture.js");
   const disk2 = new Uint8Array(fs.readFileSync(disk2Path));
   const noInput = { leftButton: false, rightButton: false, pointerX: 0, pointerY: 0, keys: [] };
@@ -267,6 +267,7 @@ if (!fs.existsSync(disk2Path)) {
     tap(g, true, x, y);
     tap(g, true, x, y);
     tap(g, false, x, y);
+    for (let n = 0; n < TUTORIAL_LOADING_FRAMES + TUTORIAL_LOADED_FRAMES; n++) idle(g); // `$80C8`: the loading prompts
     return g;
   }
 

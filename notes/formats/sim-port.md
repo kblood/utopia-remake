@@ -47,7 +47,7 @@ most routines have synthetic or plausibility checks, while original-run comparis
 | quality of life | `$A8E8` | VERIFIED. Tables `$B1A2`, pollution decay, announcements 2/3 |
 | yearly: statistics, tax change | `$A096` + register copy in `$99C4` | VERIFIED. Tax rise applies a positive morale change (original quirk kept) |
 | game over | `$B086` | VERIFIED. Sets `SYS.gameOver`, event `{announce, id 1}`; then `jmp $157AE` (disk menu): the rest of the daily pass is skipped (`Sim.daily` returns after `checkGameOver`). game-proper.md, "Game over" |
-| events 0, 2, 6, 7, 10, 14, 16, 18, 19 | `$110FE`, `$1135A`, `$10F5E`, `$10F8E`, `$111A6`, `$11058`, `$113FA`, `$10ED2`, `$10C72` | VERIFIED handlers; 19 only up to crime 50 |
+| events 0, 2, 6, 7, 10, 14, 16, 18, 19 | `$110FE`, `$1135A`, `$10F5E`, `$10F8E`, `$111A6`, `$11058`, `$113FA`, `$10ED2`, `$10C72` | VERIFIED handlers. 19: `$10CAC` posts its result word with `$5A8C` (the log) without a test, so crime above 50 with no incident (arson or riot refused or stopped) logs string 0, the build prompt: a bug of the original, kept (`Sim.crimeMessage`, 2026-12-22). A colony fall (`$10E18` `jmp $157AE`) skips the post |
 
 ### Findings that differ from, or add to, game-state.md
 

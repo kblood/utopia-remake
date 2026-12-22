@@ -742,7 +742,7 @@ async function runAutoplay(spec) {
     const intelYear = keep ? year % 2 === 0 : year % 3 === 0;
     if (intelYear && ctx.intelYear !== year && s.signedLong(A.money) > 60000) {
       ctx.intelYear = year;
-      fundIntelligence(s, 5000);
+      fundIntelligence(s, 5000, ctx.map.sim.sysFlags);
       events.intelFunded++;
     }
     // Building: the plan in order, at most a few new buildings per month.

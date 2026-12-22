@@ -47,6 +47,9 @@ export abstract class PanelScene implements ScreenScene {
   // Content of the window (labels and values), drawn after the frame.
   protected abstract drawContent(screen: Screen): void;
 
+  // What the original draws after the button column (intelligence window). Default nothing.
+  protected drawOverButtons(_screen: Screen): void {}
+
   // A button was released. Default: any button leaves a report screen.
   protected onButton(_index: number): "running" | "close" {
     return "close";
@@ -194,8 +197,8 @@ export abstract class PanelScene implements ScreenScene {
   draw(screen: Screen): void {
     this.ui.frame(screen, this.window);
     this.drawContent(screen);
-    if (this.councilMode) return;
-    this.ui.drawButtons(screen, this.buttons);
+    if (!this.councilMode) this.ui.drawButtons(screen, this.buttons);
+    this.drawOverButtons(screen);
     if (this.pressedButton >= 0) this.ui.invertButton(screen, this.pressedButton);
   }
 

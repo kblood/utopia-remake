@@ -46,7 +46,9 @@ check("a snapshot at a pass top with empty lists can seed; others say why not", 
   };
   assert.equal(seedProblem(make()), null);
   assert.match(seedProblem(make({}, false)), /pass top/);
-  assert.match(seedProblem(make({ [lib.LISTS.tanks.first + 0x18]: 9 })), /own tank list is not empty/);
+  assert.match(seedProblem(make({ [lib.LISTS.tanks.first + 0x18]: 9 })), /count word \$1429C is 0, but 1 own tank slot/);
+  assert.equal(seedProblem(make({ [lib.LISTS.tanks.first + 0x18]: 9, 0x1429d: 1 })), null);
+  assert.match(seedProblem(make({ [lib.LISTS.effects.first]: 0x12, 0x156af: 1 })), /effect list is not empty/);
   assert.match(seedProblem(make({ 0x156a9: 4 })), /paused/);
   assert.match(seedProblem(lib.parseSnapshot({ atPassTop: true, segs: segs.slice(1) }, "partial")), /state image/);
 });
@@ -128,6 +130,49 @@ check("a hooked window: its events, typed text, stored levels and freeze frames"
   throwsCode(() => lib.groupInput([...rows, { ev: "menu-open", pass: 0, frame: 95 }, { ev: "screen-open", pass: 0, frame: 96, kind: "staff" }], 0, 1), "input-tape");
 });
 
+check("trade opens the market in the same pass; any other second window is an error", () => {
+  const session = (kind, at) => [{ ev: "screen-open", pass: 0, frame: at, kind }, { ev: "freeze", pass: 0, frame: at }, { ev: "picture", pass: 0, frame: at + 5, name: "p", x: 1, y: 2 },
+    { ev: "screen-exit", pass: 0, frame: at + 9 }, { ev: "thaw", pass: 0, frame: at + 9 }];
+  const p = lib.groupInput([poll(0, 10), ...session("trade", 10), ...session("market", 20), { ev: "picture", pass: 0, frame: 40, name: "map", x: 1, y: 2 }], 0, 1).get(0);
+  assert.deepEqual(p.screens.map((s) => [s.kind, s.freeze, s.thaw, s.events.length]), [["trade", 10, 19, 1], ["market", 20, 29, 1]]);
+  assert.deepEqual([p.screen.kind, p.pictures], ["trade", 1]);
+  throwsCode(() => lib.groupInput([poll(0, 10), ...session("f1", 10), ...session("market", 20)], 0, 1), "input-tape");
+  throwsCode(() => lib.groupInput([poll(0, 10), ...session("trade", 10).slice(0, 2), ...session("market", 20)], 0, 1), "input-tape");
+});
+
+check("the intelligence window thaws between its pages and before it returns", () => {
+  const e = (ev, frame, rest = {}) => ({ ev, pass: 0, frame, ...rest });
+  const [s] = lib.groupInput([poll(0, 10), e("screen-open", 10, { kind: "intel" }), e("freeze", 11), e("thaw", 50), e("freeze", 53), e("thaw", 90), e("screen-exit", 91)], 0, 1).get(0).screens;
+  assert.deepEqual([s.freeze, s.thaw, s.between], [11, 90, 3]);
+});
+
+check("a dialog of the daily work takes no frames of its pass; a game over ends the recorded passes", () => {
+  const open = { ev: "screen-open", pass: 1, frame: 24, kind: "announce", id: 1 }, freeze = { ev: "freeze", pass: 1, frame: 24 };
+  const tops = [{ pass: 0, frame: 10 }, { pass: 1, frame: 20 }];
+  const closed = [poll(0, 12), open, freeze, { ev: "screen-exit", pass: 1, frame: 100 }, { ev: "thaw", pass: 1, frame: 101 }, poll(1, 102)];
+  assert.deepEqual([...lib.sessionFrames(lib.groupInput(closed, 0, 2), [...tops, { pass: 2, frame: 103 }])], [[1, 26]]);
+  assert.equal(lib.gameOverPass(closed, [...tops, { pass: 2, frame: 103 }]), null);
+  const over = [poll(0, 12), open, freeze];
+  assert.equal(lib.gameOverPass(over, tops), 1);
+  assert.equal(lib.gameOverPass([{ ...open, id: 2 }], tops), null);
+  throwsCode(() => lib.groupInput(over, 0, 2), "input-tape");
+  const passes = lib.groupInput(over, 0, 2, { gameOverPass: 1 });
+  assert.equal(passes.get(1).poll.event, false);
+  assert.deepEqual([...lib.sessionFrames(passes, tops, 1)], [[1, 24]]);
+});
+
+check("pixels: a wrong colour is counted, the pointer box is masked, the log panel is counted apart", () => {
+  const frame = { pixels: new Uint8Array(64000), palette: [[0, 0, 0], [255, 0, 0]] };
+  const capture = { width: 320, height: 200, rgba: new Uint8Array(256000) };
+  const pointer = { x: 100, y: 100 };
+  assert.deepEqual([lib.comparePixels(capture, frame, pointer).differ, lib.comparePixels(capture, frame, pointer).masked], [0, 33 * 33]);
+  frame.pixels[100 * 320 + 100] = frame.pixels[180 * 320 + 20] = frame.pixels[5 * 320 + 7] = 1;
+  const r = lib.comparePixels(capture, frame, pointer);
+  assert.deepEqual([r.differ, r.panel, r.box], [1, 1, [7, 5, 7, 5]]);
+  assert.deepEqual(r.first, [{ x: 7, y: 5, original: [0, 0, 0], remake: [255, 0, 0] }]);
+  throwsCode(() => lib.comparePixels({ ...capture, width: 716 }, frame, pointer), "capture");
+});
+
 check("message lists differ at the first pass or string that does not match", () => {
   const a = [{ pass: 1, index: 0 }, { pass: 4, index: 2 }];
   assert.equal(lib.messageDifference(a, [...a]), null);
@@ -198,6 +243,16 @@ check("draw replay: caller, range, pass, extra, missing and model mismatches sto
     assert.equal(replay.adapter(30), 0);
     assert.equal(replay.matched, 0);
   }
+});
+
+check("a recorded date step marks its pass; a call site may list several callers", () => {
+  const passes = lib.groupInput([poll(0, 1), { ev: "day", pass: 1, frame: 5 }, poll(1, 6)], 0, 2);
+  assert.deepEqual([passes.get(0).day, passes.get(1).day], [false, true]);
+  const listed = (fn) => lib.createRngReplay({ rows: [row(1, 0)], sites: new Map([[0x9bd2, ["births", "deaths"]]]), model: fakeModel(100), caller: () => fn });
+  const good = listed("deaths"), bad = listed("crime");
+  good.adapter(30); bad.adapter(30);
+  assert.equal(good.divergence, null);
+  assert.match(bad.divergence.message, /remake draws range 30 from crime/);
 });
 
 check("draw replay: an unlisted call site is matched and listed", () => {
