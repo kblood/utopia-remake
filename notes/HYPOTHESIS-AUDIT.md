@@ -93,7 +93,7 @@ streams since). A line is counted once; a line with two matched words counts as 
 | Claim lines | Claim | Basis / what would settle it |
 |---|---|---|
 | `ARCHITECTURE.md:94` | The boot apparition call's reading of a loaded state is an unverified edge. | game-proper.md "Static boot-tail trace": disk menu `$7E52`, then `$15EF0`, then `$11476` once per launch, so it reads whatever the first menu exit left. Reworded 2026-11-28; no emulator run with a loaded state. |
-| `EVIDENCE.md:150` | music.md words equal player behaviour as a HYPOTHESIS. | EVIDENCE.md reworded 2026-11-28 (byte identity recorded); the music.md:33 label is owned by the music stream. |
+| `EVIDENCE.md:160` | music.md words equal player behaviour as a HYPOTHESIS. | EVIDENCE.md reworded 2026-11-28 (byte identity recorded); the music.md:33 label is owned by the music stream. |
 | `HANDOFF-2026-11-10.md:91` | Real-time title-word flash period unmeasured. | game-text.md now cites the measurement. map-rendering.md "Main-loop timing": 4 or 5 VBL per pass observed in Copperline 1.0.1 (A1200, 68020) only; other machines are not measured. |
 | `HANDOFF-2026-11-13-eclipse-parity.md:68` | v10 parity-0 assumption: map parity equals bit 6; carry through tail and Disk.4 paths. | STATIC 2026-11-28, same note ("Added by static trace") and weekly-transition section 5. No emulator run. |
 | `HANDOFF-2026-11-13-line-expiry.md:64` | Original open point about row 159 and the strip source. | Resolved; the line cites row159-erase and game-text.md "Strip source". |
@@ -167,7 +167,7 @@ Class B (needs a capture or other hardware/memory maps):
 
 Class N (not an open claim about the original):
 
-- `REVIEW-PLAN.md:27,29` summaries of this audit; `formats/capture-harness.md:204` list of untested harness paths; `formats/music.md:20` provenance sentence; `formats/music.md:26` heading qualifier.
+- `REVIEW-PLAN.md:27,29` summaries of this audit; `formats/capture-harness.md:217` list of untested harness paths; `formats/music.md:20` provenance sentence; `formats/music.md:26` heading qualifier.
 
 ## Findings that need an owner (not changed here)
 

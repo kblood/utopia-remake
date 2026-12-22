@@ -364,6 +364,7 @@ class Machine:
         self._installed: dict[int, int] = {}  # pc -> breakpoint id on the server
         self.breaks: set[int] = set()  # addresses a caller is waiting for: reaching one ends a run
         self.observers: dict = {}  # pc -> handler(stop): called on every arrival, the run then continues
+        self.buttons = {"left": False, "right": False}  # what this client last told the emulator to hold down
 
     # -- life cycle
     def close(self) -> None:
@@ -526,13 +527,17 @@ class Machine:
             raise ControlError(f"regs.get: no value for {', '.join(missing)} (reply keys: {', '.join(raw)})")
         return out
 
-    # -- input (relative mouse counts; left button; keyboard)
-    def mouse(self, dx: int = 0, dy: int = 0, left: bool | None = None) -> None:
+    # -- input (relative mouse counts; mouse buttons; keyboard)
+    def mouse(self, dx: int = 0, dy: int = 0, left: bool | None = None, right: bool | None = None) -> None:
         params: dict = {}
         if dx or dy:
             params.update(dx=int(dx), dy=int(dy))
         if left is not None:
             params["left"] = left
+            self.buttons["left"] = left
+        if right is not None:
+            params["right"] = right
+            self.buttons["right"] = right
         self.call("input.mouse", params)
 
     def click(self, hold: float = 0.2, settle: float = 0.2) -> None:

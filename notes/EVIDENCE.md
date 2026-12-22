@@ -62,6 +62,14 @@ Later the same day, with captures that the harness of `formats/capture-harness.m
 
 The audio comparison of stream R6 (`formats/audio-verification.md`) had an empty "Results" section when this was written.
 
+### Run with scripted input (2026-12-22)
+
+Two captures of the running original with real player input, replayed with `tools/compare_snapshots.mjs` through
+`MapScene` and `StaffingScreen` (`capture-harness.md` sections 6 and 8, scenario 0, Copperline 1.0.1, `dist/` built that
+day from the working tree). 1128 and 1786 passes: every compared byte equal at 14 and 15 checkpoints, 50/50 and 59/59
+draws, same message strings in the same passes. Countdown `$14590` needs the original's post-window VBLs as measured
+pacing input (2 per window session). The captures are in the git-ignored `captures/` folder.
+
 ## 3. Subsystems
 
 Paths are relative to the repository root; note names without a path are in `notes/formats/`.
@@ -86,6 +94,7 @@ Paths are relative to the repository root; note names without a path are in `not
 | One monthly pass, 28/10 to 01/11/2090, scenario 0: RNG call order and ranges, stocks, jobs, population and economy fields, object records, yard output of one tank, counters, covered map and flag cells, four special-sprite checkpoints. State staged from the snapshot; draws supplied through the isolated RNG model from captured TOD values | VERIFIED-AGAINST-ORIGINAL (one pass; last recorded run 2026-11-07) | `test/production-original-compare.mjs`; `sim-port.md` | Repeatable capture and comparator; more months, a year boundary, other scenarios |
 | Tutorial start and first pass: selected stable fields (date, difficulty, flags, object count, quality of life, alien type). Money differs (506050 captured, 506030 in the remake); the note explains it by a different RNG draw | VERIFIED-AGAINST-ORIGINAL (one run, those fields only) | `test/tutorial-route.mjs`, `test/tutorial-money.mjs`; `game-proper.md` "Live run of the route" | Second run, full state comparison |
 | One tank-yard placement: price 6000, money and expenditure change, construction weeks and builder count | VERIFIED-AGAINST-ORIGINAL (checked by hand, those values only) | `building.md` "Observed gameplay trace: tank yard" and the price measurement | Comparator that places the building in the remake and compares state |
+| Tutorial colony with player input: build-menu selection (pages 1 to 3), placement, a refused placement, construction of a solar panel, tank yard and store to completion, demolishing a finished building and a site, staffing caps for two pools, and the monthly boundaries 01/08 to 01/10/2090 (state image, object records, map words) | VERIFIED-AGAINST-ORIGINAL (two scripted runs, 2026-12-22; compared at chosen passes, not every pass) | `capture-harness.md` section 6 "Scripted input runs"; `tools/compare_snapshots.mjs` | Other buildings and scenarios, power and resource shortages, unit production |
 | Warehouse goods capacity and overflow | STATIC-TRACE | `game-state.md` 5.17; `test/goods-capacity.mjs` reproduces two captured endpoints, with a call order the capture does not record | Per-call capture |
 | All other simulation: other periods, daily events, crime, research, trade, council, ship yard, construction, power, quality of life | STATIC-TRACE | `sim-port.md`, `game-state.md`; `test/sim.mjs`, `test/construction.mjs`, `test/build.mjs`, `test/buildings.mjs`, `test/screens.mjs` | RAM snapshots at date boundaries over a long run |
 | Long runs without crashes or broken invariants | SELF-CONSISTENT-TESTS | `test/playthrough.mjs` (about 20,000 updates per scenario, less than one game year), `test/soak.mjs`, `test/autoplay.mjs` (not in `npm test`) | This is stability, not fidelity |
@@ -140,7 +149,8 @@ Paths are relative to the repository root; note names without a path are in `not
 | Scope | Tier | Backing | What would upgrade it |
 |---|---|---|---|
 | A few constants observed on Copperline: main-loop pass of 4 VBLs (5 at some pointer positions), one animation step per pass, one scroll step per poll, disk-menu message countdown of 53 VBLs, overview blink of 10 VBLs on an A1200 profile (14 on an A600) | VERIFIED-AGAINST-ORIGINAL (observed values only, one emulator). The remake uses a fixed 4 and does not model the pointer or machine dependence | `map-rendering.md` section 6; `screens.md` "Blink cadence" and countdown; `capture-harness.md` section 6 (pass tops 4 or 5 frames apart, the first 6); `test/disk-menu.mjs` | WinUAE or hardware runs; a decision on the target machine |
-| Press and release handling, key latches, modal windows, pause, window exits, frame timing of draws, messages and fades | STATIC-TRACE (interaction and timing never compared) | `screens.md`, `game-text.md`, `text.md`; `test/window-input.mjs`, `test/order-input.mjs`, `test/map-loop.mjs`, `test/command-buttons.mjs`, `test/disk-menu-keys.mjs`, `test/intro.mjs` | Scripted input in the original with frame-by-frame comparison |
+| Left presses and releases on the map, build menu and staffing window, the typed number entry, and their exits (state effects only) | VERIFIED-AGAINST-ORIGINAL (2026-12-22, the clicks and keys of the two scripted runs) | `capture-harness.md` sections 6 and 8 | Right-click picks, keys, pause, other windows |
+| Other press and release handling, key latches, modal windows, pause, window exits, frame timing of draws, messages and fades | STATIC-TRACE (interaction and timing never compared) | `screens.md`, `game-text.md`, `text.md`; `test/window-input.mjs`, `test/order-input.mjs`, `test/map-loop.mjs`, `test/command-buttons.mjs`, `test/disk-menu-keys.mjs`, `test/intro.mjs` | Scripted input in the original with frame-by-frame comparison |
 
 ### Music
 

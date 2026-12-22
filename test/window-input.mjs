@@ -444,8 +444,9 @@ const releaseAt = (scene, p) => frame(scene, { at: p });
 // ---- 2f. report, trade, market, staffing and intelligence windows (F1-F6 `$B99C`, trade `$CC8E`, market `$D106`, staffing
 // `$BAAE`, intelligence `$E2D2`; static trace of Disk.1, notes/formats/screens.md "Input"). Each one polls the mouse through
 // `$50B2` (or `$58F8`, which polls it): a release of its latched button runs the button's action, a release off the buttons
-// does nothing, and no key or right button leaves. Escape reaches only the number entry `$5110`, which ignores it, so it
-// never cancels an entry. The exit button closes; the market's result hold (`$D33C`) ignores the mouse for 76 frames.
+// does nothing, and no key or right button leaves. REMAKE deviation (screens.md, last section): Escape or a right press
+// cancels an open number entry without applying it, and the window stays open. The exit button closes; the market's
+// result hold (`$D33C`) ignores the mouse for 76 frames.
 {
   const { createScreen, MarketScreen, TradeScreen, StaffingScreen, IntelScreen } = await import("../dist/game/screens/index.js");
   const { TRADE } = await import("../dist/game/screens/trade.js");
@@ -583,10 +584,15 @@ const releaseAt = (scene, p) => frame(scene, { at: p });
     check("trade: Escape does nothing", escape(scene) === "running");
     check("trade: a right press alone does nothing and is silent", frame(scene, { right: true, at: buttonAt(9) }) === "running" && sounds === 0);
     check("trade: inactive buttons 0-7 click and release without leaving", press(scene, 3) === "running" && releaseAt(scene, buttonAt(3)) === "running" && press(scene, 7) === "running" && releaseAt(scene, OFF) === "running");
-    check("trade: a click on retain row 2 opens the entry; Escape does not cancel it", frame(scene, { left: true, at: { x: 100, y: 54 + 9 * 2 + 3 } }) === "running" && releaseAt(scene, OFF) === "running" && scene.entry !== null && escape(scene) === "running" && scene.entry !== null);
-    check("trade: a right press while the entry is open does nothing", frame(scene, { right: true, at: buttonAt(9) }) === "running" && scene.entry !== null);
+    const row2 = { x: 100, y: 54 + 9 * 2 + 3 };
+    const retain = () => state.long(A.retainPercent + 8);
+    const retainBefore = retain();
+    check("trade: a click on retain row 2 opens the entry; Escape cancels it, leaves the value and the window open", frame(scene, { left: true, at: row2 }) === "running" && releaseAt(scene, OFF) === "running" && scene.entry !== null && escape(scene) === "running" && scene.entry === null && retain() === retainBefore);
+    check("trade: a right press while the entry is open cancels it, leaves the value and the window open", frame(scene, { left: true, at: row2 }) === "running" && releaseAt(scene, OFF) === "running" && scene.entry !== null && frame(scene, { right: true, at: buttonAt(9) }) === "running" && scene.entry === null && retain() === retainBefore);
+    frame(scene, { left: true, at: row2 });
+    releaseAt(scene, OFF);
     scene.update({ leftButton: false, rightButton: false, pointerX: 0, pointerY: 0, keys: ["5", "Enter"] });
-    check("trade: the typed retain percentage is stored in row 2 and the entry closes", scene.entry === null && state.long(A.retainPercent + 8) === 5);
+    check("trade: the typed retain percentage is stored in row 2 and the entry closes", scene.entry === null && retain() === 5);
   }
   {
     const { state, ctx } = fresh(() => {});
@@ -632,8 +638,15 @@ const releaseAt = (scene, p) => frame(scene, { at: p });
     releaseAt(scene, buttonAt(2));
     press(scene, 1);
     releaseAt(scene, buttonAt(1));
+    const money = state.long(A.money);
+    const supply = state.long(TRADE.supply);
     check("market: buy opens its quantity entry", scene.entry !== null);
-    check("market: Escape does not cancel the entry and a right press does not leave", escape(scene) === "running" && frame(scene, { right: true, at: buttonAt(9) }) === "running" && scene.entry !== null);
+    check("market: Escape cancels the entry, leaves money and supply unchanged and the window open", escape(scene) === "running" && scene.entry === null && state.long(A.money) === money && state.long(TRADE.supply) === supply);
+    press(scene, 1);
+    releaseAt(scene, buttonAt(1));
+    check("market: a right press cancels the buy entry, leaves money and supply unchanged and does not leave", scene.entry !== null && frame(scene, { right: true, at: buttonAt(9) }) === "running" && scene.entry === null && state.long(A.money) === money && state.long(TRADE.supply) === supply);
+    press(scene, 1);
+    releaseAt(scene, buttonAt(1));
     scene.update({ leftButton: false, rightButton: false, pointerX: 0, pointerY: 0, keys: ["0", "Enter"] });
     check("market: the entry ends on Return", scene.entry === null);
   }
@@ -647,7 +660,10 @@ const releaseAt = (scene, p) => frame(scene, { at: p });
     check("staffing: Escape does nothing", escape(scene) === "running");
     check("staffing: a right press alone does nothing", frame(scene, { right: true, at: buttonAt(9) }) === "running" && sounds === 0);
     check("staffing: buttons 0, 3 and 8 release without leaving", [0, 3, 8].every((i) => press(scene, i) === "running" && releaseAt(scene, buttonAt(i)) === "running"));
-    check("staffing: a click on row 0 opens its entry; Escape keeps it open", frame(scene, { left: true, at: { x: 100, y: 43 } }) === "running" && releaseAt(scene, OFF) === "running" && scene.entry !== null && escape(scene) === "running" && scene.entry !== null);
+    const level = state.long(STAFF.cap);
+    check("staffing: a click on row 0 opens its entry; Escape cancels it, leaves the level unchanged and the window open", frame(scene, { left: true, at: { x: 100, y: 43 } }) === "running" && releaseAt(scene, OFF) === "running" && scene.entry !== null && escape(scene) === "running" && scene.entry === null && state.long(STAFF.cap) === level);
+    frame(scene, { left: true, at: { x: 100, y: 43 } });
+    releaseAt(scene, OFF);
     scene.update({ leftButton: false, rightButton: false, pointerX: 0, pointerY: 0, keys: ["5", "Enter"] });
     check("staffing: the typed level is stored for pool 0 and the entry closes", scene.entry === null && state.long(STAFF.cap) === 5);
     check("staffing: the spacer row (6) opens nothing", frame(scene, { left: true, at: { x: 100, y: 40 + 9 * 6 + 3 } }) === "running" && releaseAt(scene, OFF) === "running" && scene.entry === null);
@@ -657,13 +673,16 @@ const releaseAt = (scene, p) => frame(scene, { at: p });
   // -- intelligence ($E2D2): buttons 0-7 inactive, 8 and 9 leave; a click in the grant band (y 29-37) opens the entry.
   {
     let sounds = 0;
-    const { ctx } = fresh(() => sounds++);
+    const { state, ctx } = fresh(() => sounds++);
     const scene = createScreen("intel", ctx);
     frame(scene);
     check("intelligence: Escape does nothing", escape(scene) === "running");
     check("intelligence: a right press alone does nothing", frame(scene, { right: true, at: buttonAt(8) }) === "running" && sounds === 0);
     check("intelligence: buttons 0 and 7 release without leaving", press(scene, 0) === "running" && releaseAt(scene, buttonAt(0)) === "running" && press(scene, 7) === "running" && releaseAt(scene, OFF) === "running");
-    check("intelligence: a click on the grant band opens the entry; Escape keeps it", frame(scene, { left: true, at: { x: 100, y: 0x1d + 3 } }) === "running" && releaseAt(scene, OFF) === "running" && scene.entry !== null && escape(scene) === "running" && scene.entry !== null);
+    const grant = state.long(INTEL.grant);
+    check("intelligence: a click on the grant band opens the entry; Escape cancels it, leaves the grant unchanged and the window open", frame(scene, { left: true, at: { x: 100, y: 0x1d + 3 } }) === "running" && releaseAt(scene, OFF) === "running" && scene.entry !== null && escape(scene) === "running" && scene.entry === null && state.long(INTEL.grant) === grant);
+    frame(scene, { left: true, at: { x: 100, y: 0x1d + 3 } });
+    releaseAt(scene, OFF);
     check("intelligence: while the entry is open a press on button 9 is ignored", press(scene, 9) === "running" && releaseAt(scene, buttonAt(9)) === "running" && scene.entry !== null);
     scene.update({ leftButton: false, rightButton: false, pointerX: 0, pointerY: 0, keys: ["1", "Enter"] });
     check("intelligence: the entry ends on Return", scene.entry === null);

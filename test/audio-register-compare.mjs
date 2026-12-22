@@ -439,7 +439,7 @@ function bestLag(a, b, from, n, centre, radius) {
  */
 function compareWaves(name, dir, meta, song, originalStart, remakeStart, tickRate) {
   const seconds = Math.min(meta.seconds - 3, 60);
-  for (const interpolation of ["nearest", "linear"]) {
+  for (const interpolation of ["nearest", "paula", "linear"]) {
     for (let ch = 0; ch < CHANNELS; ch++) {
       const wave = readWave(path.join(dir, `paula-${ch}.wav`));
       const sr = wave.sampleRate;

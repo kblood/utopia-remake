@@ -10,9 +10,12 @@
 // and matched/total bytes per region.
 //
 // Inputs taken from the capture (so agreement on them is not evidence): the seed snapshot; the number of video frames of
-// every pass (run.json passTops); the pointer position; the recorded `$2DCC` draws (rng-tape-seg2.jsonl: caller D0 and TOD
-// byte; the result is recomputed by dist/game/original-rng.js and checked against the recorded seed and result); TOD/raster
-// rows if the capture has any. No button or key is replayed: a snapshot taken after a harness input step is not compared.
+// every pass (run.json passTops); the recorded `$2DCC` draws (rng-tape-seg2.jsonl: caller D0 and TOD byte; the result is
+// recomputed by dist/game/original-rng.js and checked against the recorded seed and result); TOD/raster rows if the capture
+// has any; and, from input-tape.jsonl, what the original's input poll saw in every pass (pointer, both buttons, key cell)
+// and every button event of its build-menu loop. Those are fed to MapScene.update() as ordinary input, so the remake's own
+// click handling runs. The messages the original posts ($551A / $5A8C) are compared with the remake's. A capture without
+// an input tape replays an idle pointer, and then a snapshot taken after a harness input step is not compared.
 // The scenario graphics, strings and start data come from original/utopia-whdload Disk.1/Disk.2 (scenario 0, tutorial).
 //
 // Exit code: 0 every compared byte matches and the draws replayed in order; 1 at least one divergence; 2 the comparison
@@ -87,7 +90,9 @@ export function loadCapture(dir) {
     const passOf = new Map(readJsonl(tapeFile).filter((r) => r.ev === "rng").map((r) => [r.n, r.pass]));
     rows = raw.map((r) => ({ ...r, pass: passOf.get(r.n) }));
   }
-  return { dir, run, snapshots, rows, tod: readJsonl(path.join(dir, "tape-tod.jsonl")), raster: readJsonl(path.join(dir, "tape-raster.jsonl")) };
+  const inputFile = path.join(dir, "input-tape.jsonl");
+  const input = fs.existsSync(inputFile) ? readJsonl(inputFile) : null;
+  return { dir, run, snapshots, rows, input, tod: readJsonl(path.join(dir, "tape-tod.jsonl")), raster: readJsonl(path.join(dir, "tape-raster.jsonl")) };
 }
 
 // ---- engine ----------------------------------------------------------------------------------------------------------------
@@ -106,6 +111,7 @@ export async function loadEngine() {
     mod("data/scenario.js"), mod("data/sprites.js"), mod("data/gamestrings.js"), mod("game/state.js"), mod("game/world.js"), mod("game/map.js"),
     mod("game/cell-flags.js"), mod("game/disk4-scene.js"), mod("game/original-rng.js"),
   ]);
+  const screens = await mod("game/screens/index.js");
   if (cellFlags.CELL_FLAG_BASE !== FLAG_BASE || cellFlags.CELL_FLAG_BYTES !== FLAG_BYTES || scenario.MAP_WIDTH !== MAP_COLS || scenario.MAP_HEIGHT !== MAP_ROWS) {
     throw new CompareError("layout", "the remake's cell flag / map layout differs from the one this comparator assumes");
   }
@@ -117,7 +123,7 @@ export async function loadEngine() {
     strings: new strings.GameStrings(disk1, 0),
     loadMap: () => scenario.loadMap(disk2, record),
     GameState: state.GameState, World: world.World, MapScene: map.MapScene,
-    readSavedView: scene.readSavedView, readSavedMarkers: scene.readSavedMarkers,
+    readSavedView: scene.readSavedView, readSavedMarkers: scene.readSavedMarkers, createScreen: screens.createScreen,
     OriginalRngModel: rng.OriginalRngModel,
   };
 }
@@ -149,7 +155,10 @@ function seedScene(engine, snap, rng, hardware, vblPerPass) {
   world.cellFlags.set(snap.bytes(FLAG_BASE, FLAG_BYTES));
   for (let y = 0; y < MAP_ROWS; y++) for (let x = 0; x < MAP_COLS; x++) world.cells[y * MAP_COLS + x] = snap.word(MAP_BASE + 2 * (y * MAP_ROW_WORDS + x));
   // The scene is built after the state is seeded (the alien handle is hydrated from $144A8 in the constructor).
-  const scene = new engine.MapScene(engine.disk1, engine.tiles, world, engine.strings, { sprites: engine.sprites, vblPerPass, simulation: { rng, hardware } });
+  // The window a recorded click asked for; the replay builds it (as Game.openScreen does) when the pass has its session.
+  const opened = { kind: null };
+  const scene = new engine.MapScene(engine.disk1, engine.tiles, world, engine.strings, { sprites: engine.sprites, vblPerPass, simulation: { rng, hardware }, onScreen: (kind) => { opened.kind = kind; } });
+  scene.openedWindow = opened;
   if (!scene.objects || !scene.enemies) throw new CompareError("internal", "the scene has no object layer / enemy system");
   const sim = scene.sim;
   sim.sysFlags = snap.byte(0x156aa);
@@ -186,6 +195,11 @@ function stateImage(scene, cp) {
     derive(0x14540 + 10 * i + 2, m.y);
   });
   derive(0x14591, MODE_CODE[scene.controls.mode] ?? 0xff);
+  // $142AA/$142AE: the build menu's pending item; $142B2/$142B6: the selection (tile long, type-entry address long).
+  for (const [addr, item] of [[0x142aa, scene.controls.menuState.pending], [0x142b2, scene.controls.selection]]) {
+    derive(addr, item?.tile ?? 0, 4);
+    derive(addr + 4, item ? scene.world.typeAddress(item.type) : 0, 4);
+  }
   const date = cp.time.dateText;
   if (date.length !== 10) throw new CompareError("internal", `dateText() returned ${date.length} characters, expected 10`);
   for (let i = 0; i < 10; i++) derive(0x14594 + i, date.charCodeAt(i));
@@ -342,10 +356,12 @@ function selectCheckpoints(capture, seedLabel, untilLabel) {
   if (problem) throw new CompareError("unsupported", `${seed.what} cannot seed a scene: ${problem}`);
   const targets = [], skipped = [];
   for (const snap of capture.snapshots.slice(from + 1, to + 1)) {
-    if (snap.inputs !== seed.inputs) { skipped.push({ snap, reason: "the harness applied input between the seed and it; only idle input is replayed" }); continue; }
+    if (capture.input === null && snap.inputs !== seed.inputs) { skipped.push({ snap, reason: "the harness applied input between the seed and it and recorded no input tape" }); continue; }
     const at = lib.checkpointPass(snap);
     if (!at.ok) { skipped.push({ snap, reason: at.reason }); continue; }
     if (at.pass < seed.pass) { skipped.push({ snap, reason: "earlier than the seed" }); continue; }
+    // A stop before the poll matches the end of that pass only when the poll did nothing.
+    if (at.midPass && capture.input?.some((r) => r.pass === snap.pass && ((r.ev === "poll" && r.event) || r.ev === "key"))) { skipped.push({ snap, reason: "stopped before an input poll that acted" }); continue; }
     targets.push({ snap, pass: at.pass, midPass: at.midPass });
   }
   targets.sort((a, b) => a.pass - b.pass);
@@ -357,8 +373,11 @@ export function runComparison(engine, capture, { seedLabel, untilLabel } = {}) {
   if (targets.length === 0) throw new CompareError("unsupported", `no comparable snapshot after ${seed.label}`);
   if (capture.rows === null) throw new CompareError("unsupported", "the capture has no rng-tape-seg2.jsonl (record it with --tape)");
   const lastPass = targets[targets.length - 1].pass;
-  const plan = lib.passPlan(capture.run.passTops, seed.pass, lastPass);
-  const vblPerPass = plan.reduce((v, p) => Math.max(v, p.frames), 1);
+  const taped = capture.input === null ? null : lib.groupInput(capture.input, seed.pass, lastPass);
+  const menuFrames = new Map(taped === null ? [] : [...taped.values()].filter((p) => p.menu || p.screen).map((p) => [p.pass, p.poll.frame]));
+  const plan = lib.passPlan(capture.run.passTops, seed.pass, lastPass, menuFrames);
+  // One more than the longest pass, so that the updates after a modal-return pass cannot complete a second pass.
+  const vblPerPass = plan.reduce((v, p) => Math.max(v, p.frames), 1) + 1;
   const rows = capture.rows.filter((r) => Number.isInteger(r.pass) && r.pass >= seed.pass);
   const seedValue = seed.covered(SEED_ADDR, 4) ? seed.long(SEED_ADDR) : rows[0]?.seedBefore ?? null;
   const replay = lib.createRngReplay({ rows, sites: rngSites(), model: new engine.OriginalRngModel(seedValue ?? 0) });
@@ -393,28 +412,110 @@ export function runComparison(engine, capture, { seedLabel, untilLabel } = {}) {
   }
 
   const pointer = seed.covered(POINTER_ADDR, 4) ? [seed.word(POINTER_ADDR), seed.word(POINTER_ADDR + 2)] : [160, 100];
-  const input = () => ({ leftButton: false, rightButton: false, pointerX: pointer[0], pointerY: pointer[1], keys: [] });
+  const inputOf = (row, keys = []) => (row === undefined
+    ? { leftButton: false, rightButton: false, pointerX: pointer[0], pointerY: pointer[1], keys: [] }
+    : { leftButton: row.left, rightButton: row.right, pointerX: row.x, pointerY: row.y, keys });
+  const messages = { original: [], remake: [] };
+  const inputProblems = [];
+  const replayed = { events: 0, keys: 0, menus: 0, menuEvents: 0, slack: 0, windows: 0, windowEvents: 0, typed: [] };
+  // $142BA/$142BC: the cell of the last map click, a scratch pair the remake does not keep. Listed as unmodelled once a
+  // click was recorded; without one it stays compared.
+  const clicked = (capture.input ?? []).some((r) => r.ev === "poll" && r.left === true);
+  const topFrame = new Map(capture.run.passTops.map((t) => [t.pass, t.frame]));
+  const countVbls = (n) => { for (let i = 0; i < n; i++) scene.sim.countFrame(false); replayed.slack += n; };
+  // A window over the frozen map: the remake's own screen object gets the recorded button events and typed text.
+  const replayWindow = (pass, here) => {
+    const session = here.screen;
+    const window = engine.createScreen(session.kind, {
+      disk: engine.disk1, world: scene.world, sim: scene.sim, strings: engine.strings, say: (n) => scene.say(n), scroll: scene.scrollRef,
+      objects: scene.objects, pressLatch: () => scene.pressLatch,
+    });
+    const slack = lib.menuSlack(session, here.poll.frame, topFrame.get(pass + 1));
+    countVbls(slack.before);
+    let last = { x: here.poll.x, y: here.poll.y, left: false, right: false };
+    let result = window.update(inputOf(last)); // the first frame after opening, buttons up, as in Game.update
+    replayed.windows++;
+    for (const event of session.events) {
+      if (result === "close") { inputProblems.push(`pass ${pass}: the remake closed the window before the original did`); return; }
+      if (event.type === "typed") {
+        replayed.typed.push(event.text);
+        result = window.update(inputOf(last, [...event.text].map((c) => (c === "\n" ? "Enter" : c))));
+      } else {
+        last = event.row;
+        result = window.update(inputOf(event.row));
+        replayed.windowEvents++;
+      }
+    }
+    if (result !== "close") inputProblems.push(`pass ${pass}: the original left the window; the remake's is still open`);
+    // Premise: the original stored what the harness typed (otherwise the two sides were not given the same input).
+    const sent = session.events.filter((e) => e.type === "typed").map((e) => Number.parseInt(e.text, 10));
+    const stored = session.entries.map((e) => e.value);
+    if (JSON.stringify(sent) !== JSON.stringify(stored)) inputProblems.push(`pass ${pass}: the harness typed ${sent.join(", ") || "nothing"}; the original stored ${stored.join(", ") || "nothing"}`);
+    countVbls(slack.after);
+  };
   const premises = { countdown: [], pointerMoved: [] };
   const unmappedFlags = new Map();
   const results = [];
   let pass = seed.pass;
   let planAt = 0;
+  // The remake's message requests, tagged with the pass (MessageLog's passive observer; PATCHED_TEXT_MESSAGE is -1).
+  scene.messages.observer = (index) => { if (index >= 0) messages.remake.push({ pass, index }); };
   for (const target of targets) {
-    for (; pass < target.pass; pass++, planAt++) {
+    for (; pass < target.pass && inputProblems.length === 0; pass++, planAt++) {
       const frames = plan[planAt].frames;
       replay.pass = pass;
-      // The loop's phase is set so that exactly the recorded number of video updates completes this pass.
-      scene.loop.restoreAt(scene.loop.passes * vblPerPass + (vblPerPass - frames));
+      const here = taped?.get(pass);
+      const keys = (here?.keys ?? []).map(lib.keyName).filter((k) => k !== null);
       const before = scene.loop.passes;
-      for (let k = 1; k <= frames; k++) {
-        scene.update(input());
-        if (scene.loop.passes !== before + (k === frames ? 1 : 0)) throw new CompareError("internal", `pacing failed at pass ${pass}, update ${k}/${frames}`);
+      if (scene.loop.immediatePassPending) {
+        // Back from the build menu: the pass runs before its first VBL, in the first update. The updates after it carry the
+        // next pass's buttons, so that nothing is latched that the original's next poll did not see.
+        scene.update(inputOf(here?.poll, keys));
+        for (let k = 1; k < frames; k++) scene.update(inputOf((taped?.get(pass + 1) ?? here)?.poll));
+        if (scene.loop.passes !== before + 1) throw new CompareError("internal", `pacing failed at the pass after the menu, pass ${pass}`);
+      } else {
+        // The loop's phase is set so that exactly the recorded number of video updates completes this pass.
+        scene.loop.restoreAt(scene.loop.passes * vblPerPass + (vblPerPass - frames));
+        const at = scene.loop.passes;
+        for (let k = 1; k <= frames; k++) {
+          scene.update(inputOf(here?.poll, k === frames ? keys : []));
+          if (scene.loop.passes !== at + (k === frames ? 1 : 0)) throw new CompareError("internal", `pacing failed at pass ${pass}, update ${k}/${frames}`);
+        }
       }
-      if (scene.controls.menuVisible) throw new CompareError("internal", `the remake opened a modal menu at pass ${pass}`);
+      if (here) {
+        replayed.events += Number(here.poll.event === true);
+        replayed.keys += keys.length;
+        for (const index of here.messages) messages.original.push({ pass, index });
+      }
+      if (here?.menu) {
+        if (!scene.controls.menuVisible) inputProblems.push(`pass ${pass}: the original's poll opened the build menu (pointer ${here.poll.x},${here.poll.y}); the remake's did not`);
+        else {
+          replayed.menus++;
+          const slack = lib.menuSlack(here.menu, here.poll.frame, topFrame.get(pass + 1));
+          countVbls(slack.before);
+          for (const row of here.menu.events) {
+            if (!scene.controls.menuVisible) { inputProblems.push(`pass ${pass}: the remake left the build menu before the original did`); break; }
+            scene.update(inputOf(row));
+            replayed.menuEvents++;
+          }
+          if (scene.controls.menuVisible) inputProblems.push(`pass ${pass}: the original left the build menu; the remake's is still open`);
+          // The VBLs the original counted after its thaw and before the next pass top: MapScene runs the next pass in the
+          // first update after the menu, so they are counted here.
+          countVbls(slack.after);
+        }
+      } else if (scene.controls.menuVisible) inputProblems.push(`pass ${pass}: the remake opened the build menu; the original did not`);
+      const asked = scene.openedWindow.kind;
+      scene.openedWindow.kind = null;
+      if (here?.screen) {
+        if (asked !== here.screen.kind) inputProblems.push(`pass ${pass}: the original's poll opened the ${here.screen.kind} window; the remake asked for ${asked ?? "none"}`);
+        else replayWindow(pass, here);
+      } else if (asked !== null) inputProblems.push(`pass ${pass}: the remake asked for the ${asked} window; the original opened none`);
       replay.endPass(pass);
     }
+    if (inputProblems.length) break;
     const snap = target.snap;
     const now = images(snap, scene, model(), false);
+    if (clicked) now.state.status.fill(UNMODELLED, 0x142ba - STATE_BASE, 0x142be - STATE_BASE);
     const diffs = {};
     for (const [id, img] of Object.entries(now)) {
       const at = seedImages[id];
@@ -422,7 +523,7 @@ export function runComparison(engine, capture, { seedLabel, untilLabel } = {}) {
       diffs[id] = lib.addCheckpoint(totals[id], { at: target.pass, orig: img.orig, mine: img.mine, seedOrig: at.orig, seedMine: at.mine, status: img.status });
     }
     if (snap.covered(0x14590, 1)) premises.countdown.push({ pass: target.pass, label: snap.label, orig: snap.byte(0x14590), mine: scene.world.state.byte(0x14590), midPass: target.midPass });
-    if (snap.covered(POINTER_ADDR, 4) && (snap.word(POINTER_ADDR) !== pointer[0] || snap.word(POINTER_ADDR + 2) !== pointer[1])) premises.pointerMoved.push(snap.label);
+    if (taped === null && snap.covered(POINTER_ADDR, 4) && (snap.word(POINTER_ADDR) !== pointer[0] || snap.word(POINTER_ADDR + 2) !== pointer[1])) premises.pointerMoved.push(snap.label);
     if (snap.covered(FLAGS_BASE, FLAGS_BYTES)) {
       UNMAPPED_MASK.forEach((mask, i) => {
         const changed = (snap.byte(FLAGS_BASE + i) ^ seed.byte(FLAGS_BASE + i)) & mask;
@@ -432,15 +533,23 @@ export function runComparison(engine, capture, { seedLabel, untilLabel } = {}) {
     results.push({ pass: target.pass, label: snap.label, midPass: target.midPass, diffs, drawsMatched: replay.matched, covered: Object.keys(diffs) });
   }
   const expectedDraws = rows.filter((r) => r.pass < lastPass).length;
+  const messageProblem = taped === null ? null : lib.messageDifference(messages.original, messages.remake);
   const diverged = Object.values(totals).some((r) => r.diffAddresses.size > 0) || replay.divergence !== null || replay.matched !== expectedDraws
-    || hardwareProblems.length > 0 || premises.countdown.some((c) => c.orig !== c.mine);
-  return { seed, results, skipped, totals, readBack, replay, expectedDraws, hardwareProblems, premises, unmappedFlags, plan, vblPerPass, pointer, diverged };
+    || hardwareProblems.length > 0 || premises.countdown.some((c) => c.orig !== c.mine) || inputProblems.length > 0 || messageProblem !== null;
+  return { seed, results, skipped, totals, readBack, replay, expectedDraws, hardwareProblems, premises, unmappedFlags, plan, vblPerPass, pointer, diverged,
+    taped: taped !== null, replayed, inputProblems, messages, messageProblem };
 }
 
 export function report(capture, r, { list = 0 } = {}, print = console.log) {
   const frames = new Map();
   for (const p of r.plan) frames.set(p.frames, (frames.get(p.frames) ?? 0) + 1);
-  print(`capture ${path.basename(capture.dir)}: seed ${r.seed.label} (pass ${r.seed.pass}, frame ${r.seed.frame}); ${r.results.length} checkpoint(s); ${r.plan.length} pass(es) replayed with recorded lengths ${[...frames].sort((a, b) => a[0] - b[0]).map(([f, n]) => `${f} VBL x${n}`).join(", ")}; idle pointer ${r.pointer.join(",")}`);
+  print(`capture ${path.basename(capture.dir)}: seed ${r.seed.label} (pass ${r.seed.pass}, frame ${r.seed.frame}); ${r.results.length} checkpoint(s); ${r.plan.length} pass(es) replayed with recorded lengths ${[...frames].sort((a, b) => a[0] - b[0]).map(([f, n]) => `${f} VBL x${n}`).join(", ")}; ${r.taped ? "recorded input" : `idle pointer ${r.pointer.join(",")}`}`);
+  if (r.taped) {
+    const x = r.replayed;
+    print(`input replayed: ${x.events} poll event(s), ${x.keys} key(s), ${x.menus} build-menu session(s) with ${x.menuEvents} button event(s)${x.windows ? `, ${x.windows} window session(s) with ${x.windowEvents} button event(s), typed ${JSON.stringify(x.typed)}` : ""}${x.slack ? `; ${x.slack} VBL(s) counted outside a freeze (measured from the capture)` : ""}`);
+    print(`input replay: ${r.inputProblems.length ? `STOPPED: ${r.inputProblems[0]}` : "the remake opened and closed the build menu where the original did"}`);
+    print(`messages posted: original ${r.messages.original.length}, remake ${r.messages.remake.length}; ${r.messageProblem ?? "same strings in the same passes"}`);
+  }
   for (const s of r.skipped) print(`not compared: ${s.snap.label} (${s.reason})`);
 
   const readBack = Object.values(r.readBack).filter((x) => x.diffAddresses.size > 0);
@@ -468,7 +577,7 @@ export function report(capture, r, { list = 0 } = {}, print = console.log) {
 
   const bad = r.premises.countdown.filter((c) => c.orig !== c.mine);
   print(`premise $14590 frame countdown (paced from the capture, not counted): ${bad.length === 0 ? `equal at ${r.premises.countdown.length}/${r.premises.countdown.length} checkpoints` : `DIFFERS at ${bad.map((c) => `pass ${c.pass} ${c.label} (original ${c.orig}, remake ${c.mine})`).join("; ")}`}`);
-  print(`premise idle pointer: ${r.premises.pointerMoved.length === 0 ? "the original's pointer words equal the seed's at every checkpoint that holds them" : `the original's pointer differs at ${r.premises.pointerMoved.join(", ")}`}`);
+  if (!r.taped) print(`premise idle pointer: ${r.premises.pointerMoved.length === 0 ? "the original's pointer words equal the seed's at every checkpoint that holds them" : `the original's pointer differs at ${r.premises.pointerMoved.join(", ")}`}`);
   const flags = [...r.unmappedFlags].map(([a, m]) => `${hex(a)} mask ${hex(m, 2)}`);
   print(`unmapped bits of $156A8-$156B3 the original changed (not compared): ${flags.join(", ") || "none"}`);
   const unmodelled = Object.values(r.totals).filter((x) => x.unmodelledChanged.size > 0);
@@ -476,7 +585,7 @@ export function report(capture, r, { list = 0 } = {}, print = console.log) {
   if (unmodelled.length === 0) print("  none");
   for (const x of unmodelled) print(`  ${x.title}: ${x.unmodelledChanged.size} address(es): ${lib.ranges(x.unmodelledChanged.keys())}`);
   print("exclusions: $14590 (pacing input); $161A6 pointer (input); free entity slots except occupancy and enemy +$16; fields of a slot only one side occupies; $156A9 bits 6/7 at the seed.");
-  print("derived (remake value built from state held outside the original layout, counted): $144C9, $144E4-$144E7, $14540 marker +1/+2, $14591, $14594-$1459D date text.");
+  print("derived (remake value built from state held outside the original layout, counted): $144C9, $144E4-$144E7, $14540 marker +1/+2, $14591, $14594-$1459D date text, $142AA-$142B9 pending item and selection.");
   const fields = [...new Set([...r.totals.state.activeAddresses].sort((a, b) => a - b).map((a) => {
     const f = lib.stateField(a);
     return f ? `${hex(f.start - f.index * f.width)} ${f.name}` : `${hex(a)} (unnamed)`;
@@ -517,12 +626,14 @@ export async function main(argv, print = console.log) {
     const a = comparable[i], b = comparable[i + 1];
     if (seedProblem(a)) { print(`interval ${a.label} -> ${b.label}: not run (${seedProblem(a)})`); continue; }
     if (lib.checkpointPass(b).pass <= a.pass) continue;
-    if (a.inputs !== b.inputs) { print(`interval ${a.label} -> ${b.label}: not run (harness input in between)`); continue; }
+    if (capture.input === null && a.inputs !== b.inputs) { print(`interval ${a.label} -> ${b.label}: not run (harness input in between, no input tape)`); continue; }
     intervals++;
     const r = runComparison(engine, capture, { seedLabel: a.label, untilLabel: b.label });
     diverged ||= r.diverged;
     const parts = Object.values(r.totals).filter((x) => x.diffAddresses.size > 0).map((x) => `${x.id}: ${x.diffAddresses.size} byte(s), first ${lib.formatDiff(x.first)}`);
     if (r.hardwareProblems.length) parts.push(`hardware reads: ${r.hardwareProblems[0]}`);
+    if (r.inputProblems.length) parts.push(`input: ${r.inputProblems[0]}`);
+    if (r.messageProblem) parts.push(`messages: ${r.messageProblem}`);
     for (const c of r.premises.countdown) if (c.orig !== c.mine) parts.push(`frame countdown at pass ${c.pass}: original ${c.orig}, remake ${c.mine}`);
     print(`interval ${a.label} (pass ${a.pass}) -> ${b.label} (pass ${lib.checkpointPass(b).pass}): draws ${r.replay.matched}/${r.expectedDraws}${r.replay.divergence ? ` (diverged: ${r.replay.divergence.message})` : ""}; ${parts.length ? "" : r.diverged ? "region bytes equal" : "equal"}`);
     for (const p of parts) print(`  ${p}`);

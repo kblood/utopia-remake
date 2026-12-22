@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const { ModPlayer, parseMod, PAL_CLOCK, TICK_RATE, LEAD_IN_TICKS } = await import("../dist/audio/modplayer.js");
+const { ModPlayer, heldAverage, parseMod, PAL_CLOCK, TICK_RATE, LEAD_IN_TICKS } = await import("../dist/audio/modplayer.js");
 const { TRACKS, unpackTrack, loadSong } = await import("../dist/audio/tracks.js");
 
 let failed = 0;
@@ -195,6 +195,141 @@ function crossings(buf, from, to) {
     beforeDelay > 0.05 && duringDelay < -0.05 && afterStart < -0.05,
     `${beforeDelay.toFixed(3)} / ${duringDelay.toFixed(3)} / ${afterStart.toFixed(3)}`,
   );
+}
+
+{
+  // Player commands 7/8 (a sound effect takes the voice and gives it back): the DMA goes off, so the interrupted note and notes
+  // that fall due meanwhile never sound late; only a looped sample goes on, in its loop.
+  const tick = 44100 / TICK_RATE;
+  const cells = [
+    { pattern: 0, row: 0, channel: 0, period: 428, sample: 1 },
+    { pattern: 0, row: 4, channel: 0, period: 428, sample: 1 },
+    { pattern: 0, row: 12, channel: 0, period: 428, sample: 1 },
+  ];
+  const at = (row) => Math.round((LEAD_IN_TICKS + row * 6) * tick);
+  const run = (loop, muteRow, unmuteRow) => {
+    const data = Int8Array.from([0, 0, 0, 0, ...Array(7996).fill(100)]); // about 1 s at period 428
+    const p = new ModPlayer(parseMod(buildMod({ cells, sample: { data, loop } })), { sampleRate: 44100, separation: 0, paulaFilter: "none" });
+    const n = at(16);
+    const l = new Float32Array(n);
+    const r = new Float32Array(n);
+    p.render(l, r, 0, at(muteRow));
+    p.setChannelMuted(0, true);
+    p.render(l, r, at(muteRow), at(unmuteRow) - at(muteRow));
+    p.setChannelMuted(0, false);
+    p.setChannelMuted(0, false); // repeating the state must not restart anything
+    p.render(l, r, at(unmuteRow), n - at(unmuteRow));
+    return (from, to) => l.subarray(at(from) + 40, at(to) - 40).reduce((a, v) => Math.max(a, Math.abs(v)), 0);
+  };
+  const held = run(false, 1, 2);
+  check("mute: a one-shot note cut by an effect does not resume after the hand-back", held(0, 1) > 0.1 && held(1, 4) === 0, `${held(0, 1).toFixed(3)} / ${held(1, 4)}`);
+  check("mute: the next note sounds again", held(4, 5) > 0.1);
+  const missed = run(false, 3, 6);
+  check("mute: a note that fell due while the voice was taken is not played late", missed(3, 12) === 0 && missed(12, 14) > 0.1, `${missed(3, 12)} / ${missed(12, 14).toFixed(3)}`);
+  const looped = run(true, 1, 2);
+  check("mute: a looped sample is silent while taken and goes on in its loop afterwards", looped(1, 2) === 0 && looped(2, 4) > 0.1);
+}
+
+{
+  // "paula" output: the mean of the held sample values over each output sample
+  const d = Int8Array.from([10, 20, 30, 40]);
+  const near = (a, b) => Math.abs(a - b) < 1e-9;
+  check("held average: inside one source sample it is that sample", heldAverage(d, 1.25, 0.5, 4, 0) === 20);
+  check("held average: across an edge it is weighted by time", near(heldAverage(d, 0.75, 0.5, 4, 0), 15) && near(heldAverage(d, 0.5, 2, 4, 0), (5 + 20 + 15) / 2));
+  check("held average: past the end it uses the loop start value", near(heldAverage(d, 3.5, 1, 4, 10), 25));
+}
+
+{
+  // Browser output: Music through the AudioWorklet (player-worklet.js run here on fake ports), and the fallback without it.
+  const posted = [];
+  const nodes = [];
+  let scriptProcessors = 0;
+  let rejectModule = false;
+  let Processor = null;
+  const param = () => ({ value: 1, setValueAtTime(v) { this.value = v; }, cancelScheduledValues() {}, linearRampToValueAtTime() {} });
+  const audioNode = () => ({ gain: param(), connect() {}, disconnect() {} });
+  globalThis.sampleRate = 48000; // the worklet scope's globals
+  globalThis.currentTime = 0;
+  let nextPort = null;
+  globalThis.AudioWorkletProcessor = class { port = nextPort; };
+  globalThis.registerProcessor = (_name, ctor) => (Processor = ctor);
+  globalThis.AudioWorkletNode = class {
+    constructor() {
+      this.port = { onmessage: null, postMessage: (m) => { posted.push(m); inner.onmessage({ data: structuredClone(m) }); } };
+      const outer = this.port;
+      const inner = { onmessage: null, postMessage: (m) => outer.onmessage?.({ data: structuredClone(m) }) };
+      nextPort = inner;
+      this.processor = new Processor();
+      nodes.push(this);
+    }
+    connect() {}
+    disconnect() {}
+  };
+  globalThis.AudioContext = class {
+    sampleRate = 48000;
+    currentTime = 0;
+    state = "running";
+    destination = {};
+    audioWorklet = { addModule: async (url) => { if (rejectModule) throw new Error("test"); if (!Processor) await import(url); } };
+    createGain() { return audioNode(); }
+    createIIRFilter() { return audioNode(); }
+    createScriptProcessor() { scriptProcessors++; return { ...audioNode(), onaudioprocess: null }; }
+    resume() { return Promise.resolve(); }
+  };
+  const { createMusic } = await import("../dist/audio/music.js");
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 200));
+  const pull = (node, quanta) => {
+    const l = new Float32Array(quanta * 128);
+    const r = new Float32Array(quanta * 128);
+    let open = true;
+    for (let q = 0; q < quanta; q++) {
+      open = node.processor.process([], [[l.subarray(q * 128, q * 128 + 128), r.subarray(q * 128, q * 128 + 128)]]);
+      globalThis.currentTime += 128 / 48000;
+    }
+    return { l, r, open };
+  };
+  const equal = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+  const diskPath = path.join(root, "original", "utopia-whdload", "Disk.1");
+  if (fs.existsSync(diskPath)) {
+    const disk = new Uint8Array(fs.readFileSync(diskPath));
+    const music = createMusic(disk);
+    const times = [];
+    music.onBlock((t) => times.push(t));
+    music.play(1);
+    music.setChannelMuted(2, true); // before the worklet module has loaded
+    await settle();
+    const node = nodes[0];
+    check("worklet: used instead of a ScriptProcessor", nodes.length === 1 && scriptProcessors === 0);
+    const ref = new ModPlayer(loadSong(disk, 1), { sampleRate: 48000, paulaFilter: "none" });
+    ref.setChannelMuted(2, true);
+    const [refL, refR] = renderAll(ref, 128 * 2000);
+    const a = pull(node, 1000);
+    music.setActive(false);
+    const quiet = pull(node, 50);
+    music.setActive(true);
+    const b = pull(node, 1000);
+    check("worklet: plays exactly what ModPlayer renders, across a pause", equal(a.l, refL.subarray(0, 128000)) && equal(b.l, refL.subarray(128000)) && equal(b.r, refR.subarray(128000)) && b.l.some((v) => Math.abs(v) > 0.01));
+    check("worklet: silent while paused, and the audio clock keeps ticking", quiet.l.every((v) => v === 0) && times.length > 500 && times.every((t, i) => i === 0 || t > times[i - 1]), `${times.length} ticks`);
+    const loads = posted.filter((m) => m.type === "load").length;
+    music.play(1, true);
+    check("worklet: a restart loads the song again from its start", posted.filter((m) => m.type === "load").length === loads + 1);
+    music.setChannelMuted(2, false);
+    check("worklet: mutes are passed on", JSON.stringify(posted.at(-1)) === '{"type":"mute","channel":2,"muted":false}');
+    music.stop();
+    check("worklet: stop is silent at once", pull(node, 20).l.every((v) => v === 0));
+    music.dispose();
+    check("worklet: dispose lets the processor end", pull(node, 1).open === false);
+    rejectModule = true;
+    const warn = console.warn;
+    console.warn = () => {};
+    const fallback = createMusic(disk);
+    fallback.play(0);
+    await settle();
+    console.warn = warn;
+    check("worklet: falls back to a ScriptProcessor when the module cannot load", scriptProcessors === 1 && nodes.length === 1);
+    fallback.dispose();
+  }
+  delete globalThis.AudioContext;
 }
 
 // ---- real modules -----------------------------------------------------------------------------

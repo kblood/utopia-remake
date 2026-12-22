@@ -1,9 +1,12 @@
-// Thin WebAudio output for a ModPlayer. Uses a ScriptProcessorNode: the mixer runs on the main thread,
-// which keeps the code small and deterministic (an AudioWorklet would need the mixer in a separate module).
+// Thin WebAudio output for a ModPlayer. The mixer runs in an AudioWorklet (player-worklet.ts), on the audio thread: a
+// ScriptProcessorNode mixes on the main thread, and Chrome then inserts silent 128-sample gaps when the two threads collide and
+// replays old blocks out of order when the page is busy (measured, notes/formats/audio-verification.md). The
+// ScriptProcessorNode stays as the fallback where worklets do not exist or fail to load.
 // The AudioContext is created lazily; browsers only let it run after a user gesture, so call
 // `resume()` (or Music.play) from a click/key handler.
 
 import type { ModPlayer } from "./modplayer.js";
+import type { WorkletCommand, WorkletEvent } from "./player-worklet.js";
 
 type AudioContextCtor = typeof AudioContext;
 
@@ -67,6 +70,10 @@ export function setPaulaLedFilter(enabled: boolean): void {
 export class WebAudioSink {
   private ctx: AudioContext | null = null;
   private node: ScriptProcessorNode | null = null;
+  private worklet: AudioWorkletNode | null = null;
+  /** The player last sent to the worklet, and its number there (messages about an older one are ignored). */
+  private sent: ModPlayer | null = null;
+  private sentId = 0;
   private gain: GainNode | null = null;
   private player: ModPlayer | null = null;
   private blockListener: ((audioTime: number) => void) | null = null;
@@ -87,6 +94,51 @@ export class WebAudioSink {
     if (!ctx) return null;
     const gain = ctx.createGain();
     gain.connect(sharedPaulaBus(ctx));
+    this.ctx = ctx;
+    this.gain = gain;
+    if (ctx.audioWorklet) void this.startWorklet(ctx, gain);
+    else this.startScriptProcessor(ctx, gain);
+    return ctx;
+  }
+
+  private async startWorklet(ctx: AudioContext, gain: GainNode): Promise<void> {
+    try {
+      await ctx.audioWorklet.addModule(new URL("./player-worklet.js", import.meta.url).href);
+      if (this.gain !== gain) return; // disposed while loading
+      const node = new AudioWorkletNode(ctx, "utopia-mod-player", { numberOfInputs: 0, outputChannelCount: [2] });
+      node.port.onmessage = (event: MessageEvent<WorkletEvent>) => {
+        const e = event.data;
+        if (e.type === "filter") {
+          if (e.id === this.sentId) setPaulaLedFilter(e.enabled);
+        } else this.blockListener?.(e.time);
+      };
+      node.connect(gain);
+      this.worklet = node;
+      this.syncWorklet(); // the player that was attached while the module was loading
+    } catch (err) {
+      if (this.gain !== gain) return;
+      console.warn("Utopia: AudioWorklet unavailable, music is mixed on the main thread", err);
+      this.startScriptProcessor(ctx, gain);
+    }
+  }
+
+  private post(command: WorkletCommand): void {
+    this.worklet?.port.postMessage(command);
+  }
+
+  /** Make the worklet play what is attached. The player object itself stays on this side, unadvanced, as the song's holder. */
+  private syncWorklet(): void {
+    if (!this.worklet) return;
+    const player = this.player;
+    if (player && player !== this.sent) {
+      this.sent = player;
+      this.sentId++;
+      this.post({ type: "load", id: this.sentId, song: player.song, muted: [0, 1, 2, 3].map((ch) => player.isChannelMuted(ch)) });
+    }
+    this.post({ type: "run", running: player !== null });
+  }
+
+  private startScriptProcessor(ctx: AudioContext, gain: GainNode): void {
     const node = ctx.createScriptProcessor(2048, 0, 2);
     node.onaudioprocess = (event) => {
       // audio timeline tick: runs before the block is rendered, also while no player is attached (silence); a listener may
@@ -107,15 +159,12 @@ export class WebAudioSink {
       player.render(l, r, 0, l.length);
     };
     node.connect(gain);
-    this.ctx = ctx;
     this.node = node;
-    this.gain = gain;
-    return ctx;
   }
 
   /** True once the audio graph exists, i.e. blocks are (or will be, once the context runs) pulled. */
   get live(): boolean {
-    return this.node !== null;
+    return this.gain !== null;
   }
 
   /** The AudioContext clock in seconds (0 before the context exists). */
@@ -134,6 +183,12 @@ export class WebAudioSink {
   /** Attach the player to render (null = silence). Its sample rate must equal `sampleRate`. */
   setPlayer(player: ModPlayer | null): void {
     this.player = player;
+    this.syncWorklet();
+  }
+
+  /** Mirror a mute into the worklet's copy of the player (the caller has set it on the player itself). */
+  setChannelMuted(channel: number, muted: boolean): void {
+    this.post({ type: "mute", channel, muted });
   }
 
   /** Resume a suspended context (needs a user gesture the first time). */
@@ -165,6 +220,13 @@ export class WebAudioSink {
     if (this.node) {
       this.node.onaudioprocess = null;
       this.node.disconnect();
+    }
+    if (this.worklet) {
+      this.post({ type: "close" });
+      this.worklet.port.onmessage = null;
+      this.worklet.disconnect();
+      this.worklet = null;
+      this.sent = null;
     }
     this.gain?.disconnect();
     this.ctx = null; // the context is shared with the sound effects and stays open

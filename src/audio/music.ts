@@ -179,6 +179,7 @@ export function createMusic(disk1: Uint8Array, _disk2?: Uint8Array): Music {
       if (channel < 0 || channel >= muted.length) return;
       muted[channel] = m;
       player?.setChannelMuted(channel, m);
+      sink.setChannelMuted(channel, m);
     },
     resume() {
       sink.resume();

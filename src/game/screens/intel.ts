@@ -130,6 +130,12 @@ export class IntelScreen extends PanelScene {
     this.entry = new NumberEntry(0x5e, 0x1d, 5, 6);
   }
 
+  protected override cancelEntry(): boolean {
+    if (!this.entry) return false;
+    this.entry = null;
+    return true;
+  }
+
   protected override onKeys(keys: string[]): boolean {
     const entry = this.entry;
     if (!entry) return false;

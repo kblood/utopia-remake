@@ -52,7 +52,7 @@ part of `npm test`. WAV stems take about 1.4 MB per emulated second.
 Run of 2026-11-28. First set: boot tune and list tracks 0..3 for 60 emulated s each (with stems), plus the button click. No
 capture dropped an event. Comparator result on this set **before the fixes**: exit 1, 8 checks differ, from divergences 1 and 2
 below. The tables and the divergence texts below describe that first run; **divergences 2, 3, 4 and 5 are fixed since, see
-"After the fixes". Divergence 1 (arpeggio) is left as it was, an open decision.**
+"After the fixes". Divergence 1 (arpeggio) is left as it was, a deliberate deviation (see "Second pass").**
 
 ### After the fixes (2026-11-28)
 
@@ -98,7 +98,7 @@ the 60 s the stems cover.
 
 ### Divergences
 
-1. **Arpeggio (effect 0): the original writes period 0 on the two upper ticks** (not changed; open decision, below). All differing period ticks (70 in the 60 s
+1. **Arpeggio (effect 0): the original writes period 0 on the two upper ticks** (not changed; deliberate deviation). All differing period ticks (70 in the 60 s
    set, 399 in the full songs) are this; the original value was 0 on every one. Cause (VERIFIED): the handler reads the finetune with an absolute address,
    `move.w $12.l,d1` (bytes `3239 0000 0012`; boot `$7D1BA`, game `$1E58`, confirmed in the running game's RAM) where the rest of
    the player reads `$12(a1)`, a channel field. That word selects the period table the upper notes are looked up in. In this
@@ -147,7 +147,7 @@ note, volume 0, DMA never on); the remake holds -1, the same 16-bit word, and it
   channel 3 dip at 41.5 s (a new note) show good 10 ms correlation with a lag that moves inside the window (steps of 0.04 to
   0.6 ms): the original's period writes and DMA restarts fall up to about 0.7 ms after the frame's first audio write, the remake
   changes everything on the tick boundary. That this also explains the dips not examined is a HYPOTHESIS.
-- With the remake's default `"linear"` interpolation the level ratio rises, i.e. linear output is weaker than sample-and-hold:
+- With `"linear"` interpolation (the default until 2026-12-22) the level ratio rises, i.e. linear output is weaker than sample-and-hold:
   up to 13 % (about 1.2 dB) on track 2 channel 3, 5 % on track 2 channel 0, 0 to 2 % elsewhere.
 
 ### About the report that the music sounds wrong
@@ -159,12 +159,11 @@ close to Copperline's rendering. Differences that remain, from what a listener c
 
 - Stereo: the remake mixes at `separation` 0.5 by default (`modplayer.ts`, `sfx.ts`); Paula pans hard (Copperline's default is
   100 %). The comparison removes panning, so the mixed stereo output is **not** verified.
-- Arpeggios (divergence 1): the remake is "more musical" than the original under WHDLoad. Which one to reproduce is a decision
-  for the owner (open; `music.md` records it). Reproducing the original's period 0 here would copy a quirk of the WHDLoad
+- Arpeggios (divergence 1): the remake is "more musical" than the original under WHDLoad. The owner decided to
+  keep the normal arpeggio. Reproducing the original's period 0 here would copy a quirk of the WHDLoad
   environment's memory, not necessarily what other setups play.
-- `"linear"` interpolation dulls high-pitched samples compared with sample-and-hold.
-- Not covered at all: the browser output path (`webaudio.ts`: ScriptProcessorNode on the main thread, so dropouts under load
-  would not show here; gain, resampling by the browser), the LED filter model (never engaged in these captures), the A1200's
+- `"linear"` interpolation dulls high-pitched samples compared with sample-and-hold (fixed 2026-12-22).
+- Not covered by this run: the browser output path (`webaudio.ts`; checked and fixed 2026-12-22, see "Second pass"), the LED filter model (never engaged in these captures), the A1200's
   fixed output filtering.
 
 None of this explains a grossly wrong tune. If the report was about wrong notes or timing, it needs the place it was heard
@@ -204,3 +203,55 @@ and is now matched by the remake, and the reload cell of track 3 is now 0.
 | Original tick rate (Hz) | 49.920 | 49.920 | 49.920 | 49.920 |
 
 The wrap back to the start of the order list is included in each span.
+
+## Second pass, 2026-12-22: the output path
+
+The register comparison ends at the player object. This pass checked what lies behind it. The register results are unchanged by
+it (same ok / FAIL lines as before, 60 s set and full songs).
+
+### Deliberate deviations (owner decisions)
+
+- **Arpeggio.** The remake plays the normal arpeggio. It does not copy the period 0 that the original gets from the fill bytes at
+  `$12` under WHDLoad (divergence 1). The comparator therefore still exits 1 with only these period lines: 3 in the 60 s set, 7 in
+  the full songs. Any other FAIL line is a regression.
+- **Stereo.** Separation stays 0.5. Paula pans hard (1.0).
+
+### Found and fixed
+
+1. **Browser output on the main thread (measured in headless Chrome, 48 kHz).** The destination signal was recorded in the page
+   while the game loop ran and compared with an offline `ModPlayer` render, 2048 samples at a time. The old
+   `ScriptProcessorNode` path inserted silent gaps of 128 samples (2.7 ms, a click and a shift) every few seconds even with frames
+   costing about 1 ms, and with the page slowed 20 times it replayed old blocks out of order (jumps of 4096 and 8192 samples, 26 in
+   8 s). Music is now mixed in an `AudioWorklet` (`src/audio/player-worklet.ts`): 0 differing blocks in four runs of 8 to 12 s, one
+   per track, two of them slowed 8 and 20 times. `ScriptProcessorNode` remains as the fallback (no worklet support, or the module
+   fails to load).
+2. **Interpolation.** `"linear"` lost treble against Copperline's stems. Level relative to the 100-1000 Hz band, first 48 s, four
+   channels summed (range over tracks 0..3):
+
+   | Band (kHz) | linear | nearest | paula (new default) |
+   |---|---|---|---|
+   | 4-8 | -4.9 to -2.1 dB | +0.1 to +1.0 | -0.4 to +0.3 |
+   | 8-12 | -14.4 to -9.1 dB | +0.7 to +1.1 | -0.9 to -0.7 |
+   | 12-16 | -16.7 to -13.5 dB | +1.2 to +1.7 | -1.3 to -0.9 |
+   | 16-20 | -18.5 to -13.3 dB | +2.4 to +3.6 | -1.1 to -0.5 |
+
+   `"paula"` averages the held sample value over each output sample. Its median correlation per channel is equal or better than
+   `"linear"` everywhere (0.972 to 1.000) and the level ratio is 1.266 to 1.280 on every channel (linear: up to 1.417).
+3. **Voice hand-back after a sound effect (static trace, no capture).** The remake froze the module voice while an effect held its
+   channel and then let it run on, so the old note, or a note that had fallen due meanwhile, sounded late (by 1.9 s after a long
+   explosion). The original switches the DMA off, drops the DMA bit (`$1780`-`$178E`) and skips triggers (`$1D0C`), so the note is
+   gone; only the reload registers live on. `ModPlayer.setChannelMuted` now does that (`sfx.md`, Ownership).
+
+### Checked, no fault found
+
+- Period table: all 16 x 36 values equal the table at `$2608` on the user's Disk.1; the vibrato table equals `$25E8`.
+- Effects that the played patterns use, each read against the player disassembly (`$1A7C`-`$22FE`) and covered by the full-song
+  register comparison: track 0: 0, 3, A, C, F; track 1: 1, 2, 3, 4, 5, 6, A, C, E0, F; track 2: 0, 1, 2, 4, A, C, D, E9, F;
+  track 3: 0, 1, 2, 4, 6, A, C, D, E0, E9, ED, F.
+- One `Music` and one sink exist per page and a sink renders one player, so two tunes cannot sound at once.
+- `ModPlayer` is built with the AudioContext's own sample rate.
+
+### Still open after this pass
+
+- The hand-back and the effect tail (`sfx.md`, consequences 6 and 7) have no capture with an effect during music.
+- The live recording is Chrome only, without a real sound device, and covers music without effects.

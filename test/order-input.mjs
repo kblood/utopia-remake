@@ -148,10 +148,12 @@ const typeKeys = (scene, keys) => step(scene, { keys });
   // Front (button 5) asks for a count: the number entry is open.
   clickButton(tank, BUTTON_FRONT);
   check("tank window: the front order opens the count entry", tank.entry !== null);
-  check("tank window: Escape does not cancel the count entry", typeKeys(tank, ["Escape"]) === "running" && tank.entry !== null);
+  check("tank window: Escape cancels the count entry and leaves the window open (remake)", typeKeys(tank, ["7", "Escape"]) === "running" && tank.entry === null && tank.count === 0);
+  clickButton(tank, BUTTON_FRONT);
   check("tank window: Delete does not change the count entry", (typeKeys(tank, ["3", "Delete"]), tank.entry.digits === "3"));
   check("tank window: the exit button does nothing while the count is open", clickButton(tank, BUTTON_EXIT) === "running" && tank.entry !== null);
-  check("tank window: a right click does nothing while the count is open", rightClick(tank) === "running" && tank.entry !== null);
+  check("tank window: a right click cancels the count entry (remake)", rightClick(tank) === "running" && tank.entry === null);
+  clickButton(tank, BUTTON_FRONT);
   typeKeys(tank, ["Backspace", "Enter"]);
   check("tank window: Enter with no digit does not end the count", tank.entry !== null && tank.entry.digits === "");
   typeKeys(tank, ["4", "9", "9", "Enter"]);

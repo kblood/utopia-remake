@@ -83,6 +83,12 @@ export class StaffingScreen extends PanelScene {
     this.entry = new NumberEntry(ENTRY_X, FIRST_ROW_Y + ROW_STEP * row, ENTRY_DIGITS, 4);
   }
 
+  protected override cancelEntry(): boolean {
+    if (!this.entry) return false;
+    this.entry = null;
+    return true;
+  }
+
   protected override onKeys(keys: string[]): boolean {
     const entry = this.entry;
     if (!entry) return false;

@@ -27,7 +27,8 @@ Started 2026-11-28, after an Opus review of the whole repository. Findings that 
 - **Hypothesis audit:** only 6 of 150 claims were settleable statically; 44 need a capture. See `notes/HYPOTHESIS-AUDIT.md`.
 - **Tutorial random-number test:** the 6 failures were run-specific constants from the 2026-11-12 run, not a model bug; the test is split into run-independent checks and an optional reference-run section (16 of 16 pass on the new capture).
 - **Fixed after the audit (2026-11-28):** the demolish-mode button frame is gone (static trace); the log-full blocking dialog is implemented and wired (static trace; appearance and the timer/ordering gaps are HYPOTHESIS); turret-direction names and the wrong `$144BB` comments corrected; stale notes reconciled.
-- **Still open:** arpeggio and stereo-separation decisions; a capture with real activity; Disk.4 save-while-pending was not separately tested.
+- **2026-12-22:** scripted input now works in the capture harness; construction, demolition and staffing match the original on all compared bytes (`capture-harness.md`). Number entries cancel on Escape or right press (remake deviation). Audio: AudioWorklet playback, voice hand-back after effects, Paula-style resampling; normal arpeggio and 0.5 stereo separation are deliberate deviations (`audio-verification.md`).
+- **Still open:** captures with units, combat, an invasion, trade and tax input; the remake runs 2 frames behind the original per build-menu session on the day countdown; the user has not re-listened to the music; Disk.4 save-while-pending was not separately tested.
 
 ## Decisions
 

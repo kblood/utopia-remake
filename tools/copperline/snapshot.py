@@ -16,7 +16,11 @@ Steps
     seconds:T | after:T   run to emulated time T, or T emulated seconds further (stops mid-pass)
     pc:ADDR[#N]           run to the N-th arrival at hexadecimal address ADDR (e.g. pc:1588E)
     move:X,Y              move the game pointer to (X,Y) in game pixels
-    click[:X,Y]           optionally move there, then click the left button
+    click[:X,Y]           optionally move there, then click the left button (held 0.2 emulated s)
+    rclick[:X,Y]          the same with the right button
+    press:left|right      hold a button down from where the machine is paused (no emulated time passes)
+    release:left|right    let it go again. `press:left pass:+1 release:left pass:+1` is a one-pass click
+    cell:X,Y              move the game pointer over map cell (X,Y) of the current view
     type:TEXT | key:CODE  type text, or press a raw Amiga key code
     screenshot:NAME       write screens/NAME.png
     native:NAME           write screens/NAME.png from the emulator's unscaled frame
@@ -64,6 +68,21 @@ RNG_EXIT = 0x2DFE  # rts: D2 = result, new seed stored at $2EA0
 TOD_GATE = 0x1269A  # first instruction after the enemy-attack move.b $BFE801,D1
 RASTER_WAVE = 0x11848  # return from the wave-entry jsr $2E00: D2 = beam parity
 
+# Input observation points (static Disk.1 disassembly of the main loop $157BC-$158C6, the menu loop $B3D8 and $B36C):
+INPUT_POLL = 0x15894  # after `jsr $50B2` of the main loop: D0 = event / none, $156A8 bits 3/6 = the button latches
+INPUT_KEYS = 0x15B4A  # keyboard dispatcher, once per pass: $161A0 = the key byte, 0 = none
+MENU_OPEN = 0xB36C  # build menu set-up, once per opening
+MENU_EVENT = 0xB3E8  # build menu loop, reached only when its `jsr $50B2` reported an event
+MENU_EXIT = 0xB40C  # build menu exit, before it returns the pending item
+FREEZE = 0xB680  # entry of the routine that sets $156A8 bit 4 (the VBL handler then skips the countdown)
+THAW = 0xB67E  # the rts after $B628 cleared that bit again
+STAFF_OPEN = 0xBAAE  # staffing window, once per opening
+STAFF_EVENT = 0xBC14  # its loop, reached only when `jsr $50B2` reported an event
+STAFF_VALUE = 0xBD40  # the typed level is stored: D1 = level, D2 = pool * 4
+STAFF_EXIT = 0xBC5A
+MESSAGE_LINE = 0x551A  # post string D0 on the message line
+MESSAGE_LOG = 0x5A8C  # post string D0 in the log panel
+
 # Return address -> site label: taken from the invasion comparator's own binding table so the two cannot drift apart.
 SITE_CONTRACT = boot.REPO / "test" / "invasion-capture-contract.mjs"
 
@@ -98,6 +117,7 @@ class Capture:
         self.tod_rows: list[dict] = []
         self.raster_rows: list[dict] = []
         self.events: list[dict] = []  # production-style stream in arrival order (rng, top, snap)
+        self.input_rows: list[dict] = []  # what the original's input poll saw, pass by pass (recorded with --tape)
         self._pending: dict | None = None
         self.sites = invasion_sites() if tape else {}
         self.out.mkdir(parents=True, exist_ok=True)
@@ -111,6 +131,19 @@ class Capture:
             machine.observe(RNG_EXIT, self._rng_exit)
             machine.observe(TOD_GATE, self._tod_gate)
             machine.observe(RASTER_WAVE, self._raster)
+            machine.observe(INPUT_POLL, self._input_poll)
+            machine.observe(INPUT_KEYS, self._input_keys)
+            machine.observe(MENU_OPEN, lambda stop: self._input_row(stop, "menu-open"))
+            machine.observe(MENU_EVENT, lambda stop: self._input_row(stop, "menu", **self._input_state()))
+            machine.observe(MENU_EXIT, lambda stop: self._input_row(stop, "menu-exit"))
+            machine.observe(FREEZE, lambda stop: self._input_row(stop, "freeze"))
+            machine.observe(THAW, lambda stop: self._input_row(stop, "thaw"))
+            machine.observe(STAFF_OPEN, lambda stop: self._input_row(stop, "screen-open", kind="staff"))
+            machine.observe(STAFF_EVENT, lambda stop: self._input_row(stop, "screen", **self._input_state()))
+            machine.observe(STAFF_VALUE, self._staff_value)
+            machine.observe(STAFF_EXIT, lambda stop: self._input_row(stop, "screen-exit"))
+            machine.observe(MESSAGE_LINE, lambda stop: self._input_row(stop, "message", to="line", index=self.m.regs()["d0"] & 0xFFFF))
+            machine.observe(MESSAGE_LOG, lambda stop: self._input_row(stop, "message", to="log", index=self.m.regs()["d0"] & 0xFFFF))
 
     # -- scalars
     @property
@@ -178,6 +211,31 @@ class Capture:
     def _raster(self, stop: dict) -> None:
         self.raster_rows.append({"n": len(self.raster_rows) + 1, "pass": self.pass_index, "frame": stop["frame"],
                                  "site": "wave-entry-jitter-raster", "ret": "$11848", "value": self.m.regs()["d2"] & 1})
+
+    def _input_row(self, stop: dict, ev: str, **fields) -> None:
+        self.input_rows.append({"ev": ev, "pass": self.pass_index, "frame": stop["frame"], **fields})
+
+    def _staff_value(self, stop: dict) -> None:
+        regs = self.m.regs()
+        self._input_row(stop, "entry", pool=(regs["d2"] & 0xFFFF) // 4, value=regs["d1"])
+
+    def typed(self, text: str) -> None:
+        """Records what a `type:` step is about to send, for the comparator to send to the remake."""
+        if self.tape and self.pass_index is not None:
+            self.input_rows.append({"ev": "typed", "pass": self.pass_index, "frame": self.m.frame(), "text": text})
+
+    def _input_state(self) -> dict:
+        x, y = self.m.pointer()
+        return {"x": x, "y": y, "left": self.m.buttons["left"], "right": self.m.buttons["right"], "flags": self.m.byte(0x156A8)}
+
+    def _input_poll(self, stop: dict) -> None:
+        if self.pass_index is not None:
+            self._input_row(stop, "poll", event=(self.m.regs()["d0"] & 0xFF) == 0, **self._input_state())
+
+    def _input_keys(self, stop: dict) -> None:
+        code = self.m.byte(0x161A0)
+        if code and self.pass_index is not None:
+            self._input_row(stop, "key", code=code)
 
     # -- snapshots
     def segments(self, names: tuple[str, ...] | None = None, extra: tuple[tuple[int, int], ...] = ()) -> list[dict]:
@@ -250,6 +308,12 @@ class Capture:
             self.m.remove_break(boot.ADDR_PASS_TOP)
 
     def to_date(self, date: str, max_passes: int = 20000) -> None:
+        def key(text: str) -> tuple[int, int, int]:
+            day, month, year = (int(part) for part in text.split("/"))
+            return year, month, day
+
+        if key(self.date()) > key(date):
+            raise HarnessError(f"date {date} is already past (now {self.date()})")
         for _ in range(max_passes):
             if self.m.status()["pc"] == boot.ADDR_PASS_TOP and self.date() == date:
                 return
@@ -274,6 +338,7 @@ class Capture:
             jsonl("tape-rng.jsonl", invasion)
             jsonl("tape-tod.jsonl", self.tod_rows)
             jsonl("tape-raster.jsonl", self.raster_rows)
+            jsonl("input-tape.jsonl", self.input_rows)
             self._export_model_check()
             self._export_tutorial_chain()
             summary["tape"] = {"rng": len(self.rng_rows), "tod": len(self.tod_rows), "raster": len(self.raster_rows),
@@ -304,7 +369,7 @@ class Capture:
 
 
 # ---- steps --------------------------------------------------------------------------------------------------------------------
-_STEP = re.compile(r"^(snap|file|invasion|pass|date|seconds|after|pc|move|click|type|key|screenshot|native)(?::(.*))?$", re.S)
+_STEP = re.compile(r"^(snap|file|invasion|pass|date|seconds|after|pc|move|click|rclick|press|release|cell|type|key|screenshot|native)(?::(.*))?$", re.S)
 _LABEL = re.compile(r"^[A-Za-z0-9_.-]+$")
 
 
@@ -314,7 +379,7 @@ def parse_step(text: str):
     if not match:
         raise HarnessError(f"unknown step {text!r}")
     kind, arg = match.group(1), match.group(2)
-    if arg is None and kind != "click":
+    if arg is None and kind not in ("click", "rclick"):
         raise HarnessError(f"step {text!r} needs an argument")
     try:
         if kind in ("snap", "file", "invasion", "screenshot", "native"):
@@ -332,7 +397,11 @@ def parse_step(text: str):
         if kind == "pc":
             addr, _, count = arg.partition("#")
             return kind, (int(addr.lstrip("$"), 16), int(count) if count else 1)
-        if kind in ("move", "click"):
+        if kind in ("press", "release"):
+            if arg not in ("left", "right"):
+                raise ValueError("expected left or right")
+            return kind, arg
+        if kind in ("move", "click", "rclick", "cell"):
             if arg is None:
                 return kind, None
             x, y = arg.split(",")
@@ -342,6 +411,27 @@ def parse_step(text: str):
         return kind, arg.replace("\\n", "\n")
     except ValueError as e:
         raise HarnessError(f"step {text!r}: {e}") from e
+
+
+def pick_cell(px: int, py: int) -> tuple[int, int] | None:
+    """The view cell $5CDA picks for a pointer position: the first of the 8 x 8 overlapping rectangles that holds it."""
+    for vy in range(8):
+        for vx in range(8):
+            x0, y0 = 112 + 16 * (vx - vy), 24 + 8 * (vx + vy)
+            if x0 <= px <= x0 + 31 and y0 <= py <= y0 + 14:
+                return vx, vy
+    return None
+
+
+def cell_point(vx: int, vy: int, margin: int = 2) -> tuple[int, int]:
+    """A pointer position that still picks view cell (vx, vy) when the servo stops up to `margin` pixels off."""
+    x0, y0 = 112 + 16 * (vx - vy), 24 + 8 * (vx + vy)
+    around = range(-margin, margin + 1)
+    good = [(x, y) for y in range(y0, y0 + 15) for x in range(x0, x0 + 32)
+            if all(pick_cell(x + dx, y + dy) == (vx, vy) for dx in around for dy in around)]
+    if not good:
+        raise HarnessError(f"no safe pointer position for view cell ({vx}, {vy})")
+    return min(good, key=lambda p: (p[0] - x0 - 16) ** 2 + (p[1] - y0 - 7) ** 2)
 
 
 def run_step(capture: Capture, step, pc_limit: float) -> None:
@@ -373,7 +463,22 @@ def run_step(capture: Capture, step, pc_limit: float) -> None:
         if arg:
             m.move_pointer(*arg)
         m.click()
+    elif kind == "rclick":
+        if arg:
+            m.move_pointer(*arg)
+        m.mouse(right=True)
+        m.run_for(0.2)
+        m.mouse(right=False)
+        m.run_for(0.2)
+    elif kind in ("press", "release"):
+        m.mouse(**{arg: kind == "press"})
+    elif kind == "cell":
+        vx, vy = arg[0] - m.word(0x144E4), arg[1] - m.word(0x144E6)
+        if not (0 <= vx < 8 and 0 <= vy < 8):
+            raise HarnessError(f"cell {arg} is outside the view at ({m.word(0x144E4)}, {m.word(0x144E6)})")
+        m.move_pointer(*cell_point(vx, vy), tolerance=2)
     elif kind == "type":
+        capture.typed(arg)
         m.type_text(arg)
     elif kind == "key":
         m.call("input.key", {"rawkey": arg, "action": "press", "hold_ms": 100})

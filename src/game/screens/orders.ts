@@ -310,6 +310,12 @@ class TankScreen extends OrderScreen {
     this.entry = new NumberEntry(176, 125, 2, 4);
   }
 
+  protected override cancelEntry(): boolean {
+    if (!this.entry) return false;
+    this.entry = null;
+    return true;
+  }
+
   // `$5110` (count entry `$C862`): only Return with a digit ends it; Escape is not a key of the entry (see NumberEntry).
   protected override onKeys(keys: string[]): boolean {
     const entry = this.entry;

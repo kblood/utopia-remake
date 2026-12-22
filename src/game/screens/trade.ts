@@ -154,6 +154,13 @@ export class TradeScreen extends PanelScene {
     this.entry = new NumberEntry(0xa0, 0x36 + 9 * row, 3, 3);
   }
 
+  protected override cancelEntry(): boolean {
+    if (!this.entry) return false;
+    this.entry = null;
+    this.target = null;
+    return true;
+  }
+
   protected override onKeys(keys: string[]): boolean {
     const entry = this.entry;
     if (!entry) return false;
@@ -347,6 +354,13 @@ export class MarketScreen extends PanelScene {
   private refuse(message: number): void {
     this.say(message);
     this.hold();
+  }
+
+  protected override cancelEntry(): boolean {
+    if (!this.entry) return false;
+    this.entry = null;
+    this.say(167); // the item stays selected
+    return true;
   }
 
   protected override onKeys(keys: string[]): boolean {

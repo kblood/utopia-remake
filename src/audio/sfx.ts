@@ -12,7 +12,7 @@
 //  - createSfx: WebAudio output, shares the AudioContext of the music (webaudio.ts).
 
 import { SECTOR_SIZE } from "../data/picture.js";
-import { PAL_CLOCK } from "./modplayer.js";
+import { heldAverage, PAL_CLOCK, type Interpolation } from "./modplayer.js";
 import { TRACKS } from "./tracks.js";
 import { SfxScheduler, type MusicPair, type SfxVoice } from "./sfx-scheduler.js";
 import { sharedAudioContext, sharedPaulaInput } from "./webaudio.js";
@@ -121,7 +121,8 @@ export interface RenderOptions {
   channel?: number;
   /** Stereo separation 0..1 (default 0.5, as in the music player). */
   separation?: number;
-  interpolation?: "linear" | "nearest";
+  /** As in the music player (default "paula"). */
+  interpolation?: Interpolation;
 }
 
 /** Seconds the channel sounds: the game turns the DMA off after `frames - 1` frames (`$13B6`). */
@@ -149,13 +150,14 @@ export function renderEffect(effect: SfxEffect, options: RenderOptions): { left:
   const step = PAL_CLOCK / effect.period / rate;
   const data = effect.data;
   const n = data.length;
-  const linear = (options.interpolation ?? "linear") === "linear";
+  const mode = options.interpolation ?? "paula";
   let pos = 0;
   for (let i = 0; i < frames; i++) {
     while (pos >= n) pos -= n;
     const idx = pos | 0;
     let v = data[idx];
-    if (linear) v += (data[idx + 1 < n ? idx + 1 : 0] - v) * (pos - idx);
+    if (mode === "paula") v = heldAverage(data, pos, step, n, data[0]);
+    else if (mode === "linear") v += (data[idx + 1 < n ? idx + 1 : 0] - v) * (pos - idx);
     left[i] = v * gl;
     right[i] = v * gr;
     pos += step;

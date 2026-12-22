@@ -65,6 +65,11 @@ export abstract class PanelScene implements ScreenScene {
     return false;
   }
 
+  // Drops an open number entry without applying it. Returns true when there was one.
+  protected cancelEntry(): boolean {
+    return false;
+  }
+
   // Whether Escape and the right mouse button leave the window. Default false: no window of the original leaves on either.
   // Every window screen is traced now: the F1-F6 reports ($B99C -> `$58F8`, reports.ts), the trade, market, staffing and
   // intelligence windows (trade.ts, staff.ts, intel.ts), the order windows (orders.ts, loops $DCDC and $C6EC) and the
@@ -119,6 +124,11 @@ export abstract class PanelScene implements ScreenScene {
     this.pointer.update(input);
     const p = this.pointer;
     if (this.councilMode) return this.updateCouncil(input);
+    // REMAKE deviation: the original's entry ($5110) ends only with a number and Return, which reads as a freeze in a
+    // browser. Escape or a right press drops the entry and changes nothing.
+    // The frame goes on to the mouse poll: it has not run while the entry was open, so the release of the opening press
+    // must still be seen, or the next click on a button would be lost.
+    if (keys.includes("Escape") || p.rightPressed) this.cancelEntry();
     const used = this.onKeys(keys);
     // Escape and the right mouse button leave only a window that opts in (`leavesOnEscapeOrRight`); no current window does.
     if (!this.modal && !used && this.leavesOnEscapeOrRight && (keys.includes("Escape") || p.rightPressed)) {

@@ -183,13 +183,32 @@ class Channel {
   muted = false;
 }
 
+export type Interpolation = "paula" | "linear" | "nearest";
+
+/**
+ * Mean of a held (stair-step) signal over [pos, pos + step), in source samples. `next` is the value that follows the last
+ * sample of the buffer (its loop start, or 0 when it is a one-shot).
+ */
+export function heldAverage(data: Int8Array, pos: number, step: number, end: number, next: number): number {
+  const idx = pos | 0;
+  const until = pos + step;
+  if (until <= idx + 1) return data[idx];
+  let sum = data[idx] * (idx + 1 - pos);
+  for (let k = idx + 1; k < until; k++) sum += (k < end ? data[k] : next) * Math.min(1, until - k);
+  return sum / step;
+}
+
 export interface ModPlayerOptions {
   /** Output sample rate in Hz (default 44100). */
   sampleRate?: number;
   /** 0 = mono, 1 = hard Amiga panning (channels 0,3 left, 1,2 right). Default 0.5. */
   separation?: number;
-  /** "linear" (default) or "nearest" (raw Paula sample-and-hold). */
-  interpolation?: "linear" | "nearest";
+  /**
+   * "paula" (default): Paula's sample-and-hold output, averaged over each output sample (keeps the original's bright edge
+   * without the aliasing of "nearest"). "nearest": the held value at one instant. "linear": smooths between samples, which
+   * loses 9 to 14 dB above 8 kHz against the original's stems (audio-verification.md).
+   */
+  interpolation?: Interpolation;
   /**
    * false (default): behaviour of the original player, effect F only sets the speed (value & $1F, 0 ignored).
    * true: standard ProTracker CIA tempo, F >= 32 sets BPM.
@@ -210,7 +229,7 @@ export class ModPlayer {
   readonly song: ModSong;
   readonly sampleRate: number;
   separation: number;
-  interpolation: "linear" | "nearest";
+  interpolation: Interpolation;
   masterVolume: number;
   private readonly ciaTempo: boolean;
   private readonly paulaFilter: "none" | "a1200";
@@ -238,7 +257,7 @@ export class ModPlayer {
     this.song = song;
     this.sampleRate = options.sampleRate ?? 44100;
     this.separation = options.separation ?? 0.5;
-    this.interpolation = options.interpolation ?? "linear";
+    this.interpolation = options.interpolation ?? "paula";
     this.ciaTempo = options.ciaTempo ?? false;
     this.masterVolume = options.masterVolume ?? 64;
     this.paulaFilter = options.paulaFilter ?? "a1200";
@@ -300,9 +319,21 @@ export class ModPlayer {
     return this.ledFilterOn;
   }
 
+  /**
+   * Player commands 7 (`$176E`, muted) and 8 (`$1794`, handed back). Command 7 switches the channel's DMA off and drops its bit
+   * from the player's DMA word, and note triggers are skipped while the voice is taken. So the note that was sounding (or that
+   * fell due meanwhile) never resumes: after the hand-back only the reload registers are alive, i.e. a looped sample goes on in
+   * its loop and a one-shot sample stays silent until the channel's next note. Repeating the current state changes nothing.
+   */
   setChannelMuted(channel: number, muted: boolean): void {
     const c = this.channels[channel];
-    if (c) c.muted = muted;
+    if (!c || c.muted === muted) return;
+    c.muted = muted;
+    c.playing = !muted && this.reload(c, 0);
+  }
+
+  isChannelMuted(channel: number): boolean {
+    return this.channels[channel]?.muted ?? false;
   }
 
   /** Run `count` ticks without mixing. */
@@ -361,7 +392,7 @@ export class ModPlayer {
     const sep = Math.max(0, Math.min(1, this.separation));
     const near = ((1 + sep) / 2) * 0.5;
     const far = ((1 - sep) / 2) * 0.5;
-    const linear = this.interpolation === "linear";
+    const mode = this.interpolation;
     const master = this.masterVolume / 64;
 
     for (let ch = 0; ch < CHANNELS; ch++) {
@@ -390,11 +421,10 @@ export class ModPlayer {
         }
         const idx = pos | 0;
         let v = data[idx];
-        if (linear) {
-          let next: number;
-          if (idx + 1 < c.end) next = data[idx + 1];
-          else next = c.loopLength > 2 ? c.data[c.loopStart] : 0;
-          v += (next - v) * (pos - idx);
+        if (mode !== "nearest") {
+          const wrap = c.loopLength > 2 ? c.data[c.loopStart] : 0;
+          if (mode === "paula") v = heldAverage(data, pos, step, c.end, wrap);
+          else v += ((idx + 1 < c.end ? data[idx + 1] : wrap) - v) * (pos - idx);
         }
         left[at + i] += v * gl;
         right[at + i] += v * gr;
@@ -578,6 +608,7 @@ export class ModPlayer {
       c.pos = c.loopStart;
       c.playing = true;
     }
+    if (c.muted) c.playing = false; // the voice is taken: no DMA start, only the reload registers change
   }
 
   private tickZeroEffects(c: Channel): void {

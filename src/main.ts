@@ -94,9 +94,10 @@ async function runGame(
     if (e.repeat) return;
     // A keypad digit is a digit to the number entries but not a pin key (intro.ts `keypadToken`).
     // Keypad Enter has its own token (intro.ts `KEYPAD_ENTER_TOKEN`): the save name prompt ignores it, the entries accept it.
-    const keypadDigit = /^Numpad[0-9]$/.test(e.code) && /^[0-9]$/.test(e.key);
+    // Taken from the physical key, so the keypad also types digits with NumLock off (the Amiga has no NumLock).
+    const keypadDigit = /^Numpad[0-9]$/.test(e.code);
     const keypadEnter = e.code === "NumpadEnter";
-    state.keyDown(e.key, keypadDigit ? keypadToken(e.key) : keypadEnter ? KEYPAD_ENTER_TOKEN : e.key);
+    state.keyDown(e.key, keypadDigit ? keypadToken(e.code.slice(6)) : keypadEnter ? KEYPAD_ENTER_TOKEN : e.key);
     if (/^F[1-6]$/.test(e.key) || e.key === " " || e.key === "Backspace" || e.key === "Tab") e.preventDefault();
   });
   // Releases share the batch, in order: the original's handler stores them in the same key cell (intro.ts `keyUpToken`).

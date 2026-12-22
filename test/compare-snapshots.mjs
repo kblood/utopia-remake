@@ -65,6 +65,8 @@ check("input steps are counted per snapshot", () => {
   assert.deepEqual(lib.inputsBeforeSnapshots(steps, 4), [0, 0, 1, 1]);
   assert.deepEqual(lib.inputsBeforeSnapshots(steps, 2), [0, 1], "unmatched steps: nothing is comparable across the input");
   assert.deepEqual(lib.inputsBeforeSnapshots(["snap:a"], 2), [0, 0]);
+  const buttons = ["press:left", "snap:a", "release:left", "snap:b", "cell:49,37", "snap:c", "rclick", "snap:d"];
+  assert.deepEqual(lib.inputsBeforeSnapshots(buttons, 4), [1, 2, 3, 4]);
 });
 
 check("pass lengths come from the recorded pass tops", () => {
@@ -72,6 +74,65 @@ check("pass lengths come from the recorded pass tops", () => {
   assert.deepEqual(lib.passPlan(tops, 0, 2), [{ pass: 0, frames: 6 }, { pass: 1, frames: 4 }]);
   throwsCode(() => lib.passPlan(tops, 0, 3), "pass-tops");
   throwsCode(() => lib.passPlan([{ pass: 0, frame: 5 }, { pass: 1, frame: 5 }], 0, 1), "pass-tops");
+  // A pass that opened the build menu: its own frames end at the poll; the menu is replayed from the input tape.
+  assert.deepEqual(lib.passPlan([{ pass: 0, frame: 100 }, { pass: 1, frame: 300 }], 0, 1, new Map([[0, 105]])), [{ pass: 0, frames: 5 }]);
+});
+
+// ---- recorded input -------------------------------------------------------------------------------------------------------
+
+const poll = (pass, frame, extra = {}) => ({ ev: "poll", pass, frame, event: false, x: 1, y: 2, left: false, right: false, ...extra });
+
+check("key cell codes the map acts on", () => {
+  assert.deepEqual([0x01, 0x08, 0x50, 0x55, 0x19, 0x22, 0x40].map(lib.keyName), ["1", "8", "F1", "F6", "p", "d", " "]);
+  assert.deepEqual([0x00, 0x09, 0x56, 0x81, 0xc0].map(lib.keyName), [null, null, null, null, null]);
+});
+
+check("the input tape is grouped by pass, with the menu session and its freeze frames", () => {
+  const rows = [
+    { ev: "freeze", pass: 0, frame: 90 }, // another dialog: ignored
+    poll(0, 105, { left: true }), { ev: "menu-open", pass: 0, frame: 105 }, { ev: "freeze", pass: 0, frame: 105 },
+    { ev: "menu", pass: 0, frame: 150, x: 3, y: 4, left: true, right: false }, { ev: "menu-exit", pass: 0, frame: 160 },
+    { ev: "thaw", pass: 0, frame: 162 }, { ev: "message", pass: 0, frame: 163, index: 0 },
+    poll(1, 168), { ev: "key", pass: 1, frame: 168, code: 0x19 }, poll(2, 172),
+  ];
+  const passes = lib.groupInput(rows, 0, 2);
+  assert.equal(passes.size, 2);
+  const menu = passes.get(0).menu;
+  assert.deepEqual([menu.events.length, menu.closed, menu.freeze, menu.thaw], [1, true, 105, 162]);
+  assert.deepEqual(passes.get(0).messages, [0]);
+  assert.deepEqual([passes.get(1).keys, passes.get(1).menu], [[0x19], null]);
+  assert.deepEqual(lib.menuSlack(menu, 105, 164), { before: 0, after: 2 });
+  assert.deepEqual(lib.menuSlack({ freeze: null, thaw: null }, 105, 164), { before: 0, after: 0 });
+  throwsCode(() => lib.menuSlack({ freeze: 105, thaw: null }, 105, 164), "input-tape");
+  throwsCode(() => lib.menuSlack(menu, 105, 200), "input-tape");
+  throwsCode(() => lib.groupInput([poll(0, 1), poll(0, 2)], 0, 1), "input-tape");
+  throwsCode(() => lib.groupInput([], 0, 1), "input-tape");
+  throwsCode(() => lib.groupInput([poll(0, 1), { ev: "menu", pass: 0 }], 0, 1), "input-tape");
+  throwsCode(() => lib.groupInput([poll(0, 1), { ev: "menu-open", pass: 0 }], 0, 1), "input-tape");
+  throwsCode(() => lib.groupInput([poll(0, 1, { left: 1 })], 0, 1), "input-tape");
+  throwsCode(() => lib.groupInput([poll(0, 1), { ev: "other", pass: 0 }], 0, 1), "input-tape");
+});
+
+check("a hooked window: its events, typed text, stored levels and freeze frames", () => {
+  const rows = [
+    poll(0, 10), { ev: "screen-open", pass: 0, frame: 10, kind: "staff" }, { ev: "freeze", pass: 0, frame: 10 },
+    { ev: "screen", pass: 0, frame: 40, x: 100, y: 78, left: true, right: false }, { ev: "typed", pass: 0, frame: 60, text: "10\n" },
+    { ev: "entry", pass: 0, frame: 70, pool: 4, value: 10 }, { ev: "screen-exit", pass: 0, frame: 90 }, { ev: "thaw", pass: 0, frame: 92 },
+  ];
+  const session = lib.groupInput(rows, 0, 1).get(0).screen;
+  assert.deepEqual(session.events.map((e) => e.type), ["mouse", "typed"]);
+  assert.deepEqual([session.kind, session.entries, session.closed], ["staff", [{ pool: 4, value: 10 }], true]);
+  assert.deepEqual(lib.menuSlack(session, 10, 94), { before: 0, after: 2 });
+  throwsCode(() => lib.groupInput(rows.slice(0, 6), 0, 1), "input-tape");
+  throwsCode(() => lib.groupInput([poll(0, 1), { ev: "typed", pass: 0, frame: 2, text: "1" }], 0, 1), "input-tape");
+  throwsCode(() => lib.groupInput([...rows, { ev: "menu-open", pass: 0, frame: 95 }, { ev: "screen-open", pass: 0, frame: 96, kind: "staff" }], 0, 1), "input-tape");
+});
+
+check("message lists differ at the first pass or string that does not match", () => {
+  const a = [{ pass: 1, index: 0 }, { pass: 4, index: 2 }];
+  assert.equal(lib.messageDifference(a, [...a]), null);
+  assert.match(lib.messageDifference(a, [a[0]]), /message 2: original string 2 in pass 4, remake nothing/);
+  assert.match(lib.messageDifference(a, [a[0], { pass: 5, index: 2 }]), /remake string 2 in pass 5/);
 });
 
 // ---- names and diffing --------------------------------------------------------------------------------------------------
@@ -197,6 +258,27 @@ try {
     altered.rows[todRow].tod ^= 1;
     ran++;
     if (runComparison(engine, altered).replay.divergence === null) failures.push("altering a recorded TOD byte was not reported by the draw replay");
+  }
+  // A taped capture: moving the pointer of one recorded click must be reported (the remake replays the tape, not the result).
+  const pressRow = (capture.input ?? []).findIndex((r) => r.ev === "menu" && r.left === true && r.pass >= clean.seed.pass && r.pass < clean.results[clean.results.length - 1].pass);
+  if (pressRow >= 0) {
+    const altered = loadCapture(dir);
+    const pass = altered.input[pressRow].pass;
+    for (const r of altered.input) if (r.ev === "menu" && r.pass === pass) r.x = 2;
+    ran++;
+    if (!runComparison(engine, altered).diverged) failures.push(`moving the recorded menu clicks of pass ${pass} was not reported`);
+  }
+  // A recorded number entry: give the remake one more than the original was given (tape premise kept consistent), and the
+  // state image must differ, so the typed value really reaches the compared bytes.
+  const entry = (capture.input ?? []).findIndex((r) => r.ev === "entry" && r.pass >= clean.seed.pass && r.pass < clean.results[clean.results.length - 1].pass);
+  if (entry >= 0) {
+    const altered = loadCapture(dir);
+    const { pass, value } = altered.input[entry];
+    const typed = altered.input.find((r) => r.ev === "typed" && r.pass === pass && Number.parseInt(r.text, 10) === value);
+    typed.text = `${value + 1}\n`;
+    altered.input[entry].value = value + 1;
+    ran++;
+    if (runComparison(engine, altered).totals.state.diffAddresses.size === 0) failures.push(`changing the number typed in pass ${pass} was not reported in the state image`);
   }
   if (failures.length) {
     for (const f of failures) console.error(`sensitivity FAILED: ${f}`);

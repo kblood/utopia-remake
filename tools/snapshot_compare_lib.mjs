@@ -69,7 +69,7 @@ export function parseSnapshot(json, what) {
 // ---- which snapshots can be compared ---------------------------------------------------------------------------------------
 
 const SNAPSHOT_STEP = /^(snap|file|invasion):/;
-const INPUT_STEP = /^(move|click|type|key)(:|$)/;
+const INPUT_STEP = /^(move|click|rclick|press|release|cell|type|key)(:|$)/;
 
 /**
  * For every snapshot-producing step of a run: how many input steps ran before it. Two snapshots with the same number have no
@@ -99,17 +99,110 @@ export function checkpointPass(entry) {
   return { ok: false, reason: `stopped mid-pass at ${entry.pc === undefined ? "an unknown address" : hex(entry.pc)}; no matching remake boundary` };
 }
 
-/** Video frames of every pass in [from, to), from the recorded pass tops. */
-export function passPlan(passTops, from, to) {
+/**
+ * Video frames of every pass in [from, to), from the recorded pass tops. A pass whose input poll opened the build menu
+ * spends the whole menu session before the next pass top; `pollFrames` (pass -> frame of that pass's poll) then gives the
+ * pass its own frames only, and the menu is replayed separately from the input tape.
+ */
+export function passPlan(passTops, from, to, pollFrames = new Map()) {
   const frame = new Map(passTops.map((t) => [t.pass, t.frame]));
   const plan = [];
   for (let pass = from; pass < to; pass++) {
     const a = frame.get(pass), b = frame.get(pass + 1);
     if (!Number.isInteger(a) || !Number.isInteger(b)) throw new CompareError("pass-tops", `run.json has no pass top for pass ${a === undefined ? pass : pass + 1}`);
-    if (b - a < 1 || b - a > 64) throw new CompareError("pass-tops", `pass ${pass} lasted ${b - a} video frames (supported 1..64)`);
-    plan.push({ pass, frames: b - a });
+    const frames = pollFrames.has(pass) ? Math.max(1, pollFrames.get(pass) - a) : b - a;
+    if (frames < 1 || frames > 64) throw new CompareError("pass-tops", `pass ${pass} lasted ${frames} video frames (supported 1..64)`);
+    plan.push({ pass, frames });
   }
   return plan;
+}
+
+// ---- recorded input ------------------------------------------------------------------------------------------------------
+
+/**
+ * Key name MapScene handles for a byte of the original's key cell `$161A0` (the raw Amiga key code, bit 7 = release), or null
+ * for a release and for keys the map's dispatcher `$15B4A` does not act on.
+ */
+export function keyName(code) {
+  if (code >= 0x01 && code <= 0x08) return String(code);
+  if (code >= 0x50 && code <= 0x55) return `F${code - 0x4f}`;
+  return { 0x19: "p", 0x22: "d", 0x40: " " }[code] ?? null;
+}
+
+/**
+ * The harness input tape (input-tape.jsonl) grouped by pass for the passes [from, to): `{ poll, keys, menu, messages }`.
+ * `menu` is null or `{ events, closed, freeze, thaw }`; `freeze` / `thaw` are the video frames at which the original set and
+ * cleared the countdown freeze ($156A8 bit 4) around that menu session, or null for a tape without those rows. Freeze rows of
+ * other dialogs are ignored. `screen` is null or `{ kind, events, entries, closed, freeze, thaw }` for a window the harness
+ * hooks (staffing): `events` holds its button events and the text the harness typed, in tape order; `entries` the levels the
+ * original stored. Every pass needs exactly one poll row.
+ */
+export function groupInput(rows, from, to) {
+  const passes = new Map();
+  for (let pass = from; pass < to; pass++) passes.set(pass, { pass, poll: null, keys: [], menu: null, screen: null, messages: [] });
+  for (const row of rows) {
+    const p = passes.get(row.pass);
+    if (!p) continue;
+    const bad = (why) => { throw new CompareError("input-tape", `pass ${row.pass}: ${why}`); };
+    if (row.ev === "poll") {
+      if (p.poll) bad("two input polls");
+      if (![row.x, row.y, row.frame].every(Number.isInteger) || typeof row.left !== "boolean" || typeof row.right !== "boolean") bad("malformed poll row");
+      p.poll = row;
+    } else if (row.ev === "key") p.keys.push(row.code);
+    else if (row.ev === "menu-open") {
+      if (p.menu) bad("the build menu opened twice");
+      p.menu = { events: [], closed: false, freeze: null, thaw: null };
+    } else if (row.ev === "menu" || row.ev === "menu-exit") {
+      if (!p.menu || p.menu.closed) bad("a menu row without an open menu");
+      if (row.ev === "menu") p.menu.events.push(row);
+      else p.menu.closed = true;
+    } else if (row.ev === "screen-open") {
+      if (p.menu || p.screen) bad("a second window in one pass");
+      p.screen = { kind: row.kind, events: [], entries: [], closed: false, freeze: null, thaw: null };
+    } else if (row.ev === "screen" || row.ev === "typed" || row.ev === "entry" || row.ev === "screen-exit") {
+      if (!p.screen || p.screen.closed) bad(`a ${row.ev} row without an open window`);
+      if (row.ev === "screen") p.screen.events.push({ type: "mouse", row });
+      else if (row.ev === "typed") p.screen.events.push({ type: "typed", text: row.text });
+      else if (row.ev === "entry") p.screen.entries.push({ pool: row.pool, value: row.value });
+      else p.screen.closed = true;
+    } else if (row.ev === "freeze" || row.ev === "thaw") {
+      if (!Number.isInteger(row.frame)) bad(`malformed ${row.ev} row`);
+      // Only the pair around a build-menu session is used: the freeze while it is open, the first thaw after its exit.
+      const session = p.menu ?? p.screen;
+      if (session && (row.ev === "freeze" ? !session.closed : session.closed) && session[row.ev] === null) session[row.ev] = row.frame;
+    } else if (row.ev === "message") p.messages.push(row.index);
+    else bad(`unknown row ${row.ev}`);
+  }
+  for (const p of passes.values()) {
+    if (!p.poll) throw new CompareError("input-tape", `no input poll recorded for pass ${p.pass}`);
+    if (p.menu && !p.menu.closed) throw new CompareError("input-tape", `pass ${p.pass}: the menu was not closed before the capture ended`);
+    if (p.screen && !p.screen.closed) throw new CompareError("input-tape", `pass ${p.pass}: the window was not closed before the capture ended`);
+  }
+  return passes;
+}
+
+/**
+ * Video frames the original's countdown counted inside a menu pass but outside the freeze: `before` between the pass's poll and
+ * the freeze, `after` between the thaw and the next pass top. Both depend on how long the original took to draw, so like the
+ * pass lengths they are pacing input measured from the capture. Zero for a tape without freeze / thaw rows.
+ */
+export function menuSlack(menu, pollFrame, nextTopFrame) {
+  if (menu.freeze === null && menu.thaw === null) return { before: 0, after: 0 };
+  const before = menu.freeze - pollFrame, after = nextTopFrame - menu.thaw;
+  if (menu.freeze === null || menu.thaw === null || !(before >= 0 && before <= 8) || !(after >= 0 && after <= 8)) {
+    throw new CompareError("input-tape", `freeze ${menu.freeze} / thaw ${menu.thaw} do not fit the pass (poll ${pollFrame}, next pass top ${nextTopFrame})`);
+  }
+  return { before, after };
+}
+
+/** First place where two `{ pass, index }` message lists differ, as text, or null. */
+export function messageDifference(original, remake) {
+  const show = (m) => (m ? `string ${m.index} in pass ${m.pass}` : "nothing");
+  for (let i = 0; i < Math.max(original.length, remake.length); i++) {
+    const a = original[i], b = remake[i];
+    if (!a || !b || a.pass !== b.pass || a.index !== b.index) return `message ${i + 1}: original ${show(a)}, remake ${show(b)}`;
+  }
+  return null;
 }
 
 // ---- recorded draws ------------------------------------------------------------------------------------------------------
