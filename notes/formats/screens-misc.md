@@ -2,7 +2,7 @@
 
 Code: `src/game/announce.ts` (`AnnounceScene`), opened by `Game` for a sim `announce` event; test `test/announce.mjs`.
 Evidence: STATIC trace of Disk.1 (`tools/game_dis.py`, file offset = address + `$28800`) plus a rendered check of the
-remake's own output against the layout below. No running-original screenshot or input capture exists, so pixel parity is not claimed.
+remake's own output against the layout below. All four announcements equal the running original, state and pixels (2026-12-22, capture-harness.md sections 11 and 12).
 
 Called with d1 = id from the daily/yearly checks (0 colony falls to crime, 1 game over, 2 quality of life 80, 3 quality of life 90).
 
@@ -121,6 +121,21 @@ Layout (STATIC, `$DF5A`-`$E084`): windows `$F0F8` (picture) and `$F108` (text) o
 buttons with the exit icon at index 9. The name's string index is stored in `$1447A`, which F5 draws. Leaving is the `$58F8` rule
 of the announcement dialog above. The heading colour 1 is inferred as for announcements.
 
-Comparison (2026-12-22, capture-harness.md section 10): bits 0 and 12, staged in scenario 1, were equal including pixels outside
-the log panel and the pointer box. The other 16 inventions were not compared. Timing differs: the original blocks inside the pass
+Comparison (2026-12-22, capture-harness.md sections 10 and 11): all 18 bits, staged in several scenarios, were equal including pixels
+outside the log panel and the pointer box. Timing differs: the original blocks inside the pass
 and adds the morale bonus after the window closes; the remake opens it after the update that queued it, with the bonus applied.
+
+# Earth offer ($DECC)
+
+Code: `src/game/offer.ts` (`OfferScene`); test `test/offer-exit-frame.mjs`. Callers: colonists `$110FE`, scientists `$111A6`, tanks
+`$11280`. STATIC trace of Disk.1, compared with the running original (refused and accepted, all pixels outside the pointer box equal): the
+colonist dialog in idle runs, the scientist and tank dialogs with staged chances (capture-harness.md section 11).
+
+- Window `$F0C4` through `$B680`, over the frozen map. `$55CA` draws the caller's label list: `$116EA`, `$116F8` or `$11706`.
+- `$538A` draws the body at (56,48) (strings `$E1`, `$E5`, `$E8`) and the amount at (56,99) (`$E2`, `$E6`, `$E6`). `$15C5A` patches the
+  number in first: four digits in the body, four (colonists) or six (money) in the amount, leading zeros blank.
+- `$58A0` draws the ten command buttons with the table `$F0CC`: only 8 (304,147) and 9 (280,147) have their own image.
+- Leaving is the `$58F8` rule above, click included. `$DF48` loops again for a button below 8 and returns index - 8: 0 (button 8)
+  accepts, 1 (button 9) refuses.
+
+The earlier port drew two invented text boxes in the window and answered on the press.

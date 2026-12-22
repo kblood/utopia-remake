@@ -22,6 +22,7 @@ export const A = {
   pollution: 0x144f0,
   tax: 0x144f4,
   nextTax: 0x144f8,
+  shownTax: 0x144fc,
   frameCountdown: 0x14590,
   stepByte: 0x14591,
   techLevel: 0x14592,
@@ -138,6 +139,8 @@ export class GameState {
     this.setLong(A.pollution, 50);
     this.setLong(A.tax, 10);
     this.setLong(A.nextTax, 10);
+    // The F3 report's tax copy: `$866E` does not touch it, so the first game shows the image's initial value until `$A058` writes it.
+    this.setLong(A.shownTax, 10);
     this.setWord(0x1453e, 2); // `$8B02`'s current Disk.2 id
     for (let i = 0; i < 8; i++) {
       this.setByte(0x14540 + 10 * i, i + 1); // marker ids are static image data, not reset by `$866E`

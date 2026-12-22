@@ -1,6 +1,6 @@
 // Frame after an Earth offer closes (stage "offer", OfferScene draws into map.screen). The offer is a full-screen dialog over the
 // map frame; Game's window path restores the frozen map frame when a window closes (showWindow / "screen" stage), but the offer
-// path did not, so the offer's panel (a black fill over x 44..275, rows 24..163, which covers the message line's glyph rows) stayed
+// path did not, so the offer's panel (a black fill over x 44..275, rows 24..163, which covered the message line's glyph rows) stayed
 // on the displayed frame until the next completed pass. These checks pin that the first map frame after the answer is the frame
 // that was shown before the offer, with the message line still drawn, and that the next pass keeps the line.
 // Real Game.update clicks throughout; uses the user's own Disk.1 / Disk.2 (read-only), skipped when missing.
@@ -77,8 +77,9 @@ const rect = (px, x0, y0, x1, y1) => {
   for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) out.push(px[y * 320 + x]);
   return out;
 };
-// The offer's panel (OfferScene PANEL: x 44..275, rows 24..163) and the message band's glyph rows inside it.
-const PANEL = { x0: 44, y0: 24, x1: 275, y1: 163 };
+// The offer's window ($F0C4: x 48..239, rows 24..135) and the column of the two answer buttons.
+const PANEL = { x0: 48, y0: 24, x1: 239, y1: 135 };
+const ACCEPT = [304, 147], REFUSE = [280, 147]; // rectangles 8 and 9 of $5E06
 const LINE = 84;
 
 game = bootGame();
@@ -103,16 +104,30 @@ check("the line is drawn in the frame before the offer (the check can fail)", !s
 const before = map.screen.pixels.slice();
 check("the offer opens on the update after a completed pass (phase 0)", map.loop.updatesIntoPass === 0);
 
+let accepted = null;
 // An Earth offer becomes pending; the next map update opens the dialog (Game.updateMap).
-map.sim.pending = { offer: { what: "colonists", count: 100, price: 1000 }, apply: () => {} };
+map.sim.pending = { offer: { what: "colonists", count: 100, price: 1000 }, apply: (yes) => { accepted = yes; } };
 idle();
 check("the offer opens (stage offer)", game.stage === "offer");
 idle();
 check("the offer is drawn over the map frame (the check can fail)", !same(rect(map.screen.pixels, PANEL.x0, PANEL.y0, PANEL.x1, PANEL.y1), rect(before, PANEL.x0, PANEL.y0, PANEL.x1, PANEL.y1)));
 
-// ACCEPT button (x 76..147, rows 140..155): the release-free press on the down edge answers the dialog.
+// $58F8: a press outside the buttons does nothing, a press on a button only flips it, its release answers. $DF48: a release of a
+// button below 8 goes back to the loop.
+const blank = [304, 128]; // rectangle 7
+const pending = () => game.stage === "offer" && map.sim.pending !== null;
 frame(true, 100, 148);
-check("the answer leaves the offer (stage map)", game.stage === "map" && map.sim.pending === null);
+frame(false, 100, 148);
+check("a click outside the command buttons does not answer", pending());
+frame(true, ...blank);
+frame(false, ...blank);
+check("a click on another command button does not answer", pending());
+const upright = rect(map.screen.pixels, 296, 139, 311, 154);
+frame(true, ...ACCEPT);
+frame(true, ...ACCEPT); // the pressed look is drawn by the update after the press
+check("the press flips the button and does not answer yet", pending() && same(rect(map.screen.pixels, 296, 139, 311, 154), upright.map((v) => v ^ 8)));
+frame(false, 0, 0);
+check("the release leaves the offer (stage map), accepted", game.stage === "map" && map.sim.pending === null && accepted === true);
 check("the line is still showing after the answer (no timer ticks during the dialog)", map.messages.lineShowing);
 
 // The first map frame after the answer, before any pass, is the frame that was shown before the offer.
@@ -125,6 +140,28 @@ check("the line glyph rows are drawn in the first frame after the answer", same(
 // The next completed pass keeps the line in its band.
 while (map.loop.passes === passStart) idle();
 check("the next pass keeps the line in the message band", same(band(map.screen.pixels), band(before)));
+
+// The dialog on its own: positions from the label tables, the number in the placeholder, both answers, for each kind.
+const { OfferScene } = await import("../dist/game/offer.js");
+const { Ui } = await import("../dist/game/screens/ui.js");
+const { GameStrings } = await import("../dist/data/gamestrings.js");
+const strings = new GameStrings(disk1, 0);
+const ui = new Ui(disk1, strings);
+for (const [what, table, title, titleAt] of [["colonists", 0x116ea, 0xe0, [108, 33]], ["scientists", 0x116f8, 0xe4, [90, 17]], ["tanks", 0x11706, 0xe7, [102, 33]]]) {
+  const labels = ui.readLabels(table);
+  check(`${what}: the label table holds the title and the question`, labels.length === 2 && labels[0].index === title && labels[0].x === titleAt[0] && labels[0].y === titleAt[1] && labels[1].index === 0xe3 && labels[1].x === 56 && labels[1].y === 117);
+  const draw = (count, price) => { const s = new Screen(); new OfferScene(disk1, strings, { what, count, price }).draw(s); return s.pixels; };
+  const a = draw(7, 1234), b = draw(8, 1234), c = draw(7, 4321);
+  check(`${what}: the count shows in the body`, !same(rect(a, 56, 48, 239, 98), rect(b, 56, 48, 239, 98)));
+  check(`${what}: the amount line shows the ${what === "colonists" ? "count" : "price"}`, same(rect(a, 56, 99, 239, 116), rect(c, 56, 99, 239, 116)) === (what === "colonists") && same(rect(a, 56, 99, 239, 116), rect(b, 56, 99, 239, 116)) !== (what === "colonists"));
+  const answer = (at) => {
+    let clicks = 0;
+    const scene = new OfferScene(disk1, strings, { what, count: 7, price: 1234 }, () => { clicks++; });
+    const at0 = { leftButton: false, rightButton: false, pointerX: at[0], pointerY: at[1], keys: [] };
+    return [scene.update(at0), scene.update({ ...at0, leftButton: true }), scene.update(at0), clicks];
+  };
+  check(`${what}: button 8 accepts, button 9 refuses, on the release, one click each`, same(answer(ACCEPT), [null, null, true, 1]) && same(answer(REFUSE), [null, null, false, 1]));
+}
 
 if (failed) {
   console.log(`${failed} check(s) failed`);

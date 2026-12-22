@@ -236,6 +236,7 @@ function enterRun(ctx) {
   const game = ctx.game;
   if (ctx.run.kind === "tutorial") {
     diskIconAt(ctx, DISK_BUTTON.tutorial);
+    for (let n = 0; n < 8; n++) step(ctx, quiet()); // the loading prompts hold the map back for 8 updates
   } else {
     diskIconAt(ctx, DISK_BUTTON.scenario); // icon 2 acts on its release and waits for a fresh press
     press(ctx, 0, 0);
@@ -508,7 +509,8 @@ function stageExit(ctx) {
       break;
     }
     case "offer":
-      quickTap(ctx, 208, 148); // REFUSE
+      step(ctx, { leftButton: false, rightButton: false, pointerX: 280, pointerY: 147, keys: [] });
+      tap(ctx, 280, 147); // refuse: command button 9
       break;
     case "screen": {
       // A window can open a child (the trade window opens the market): the child is left first, then its parent.

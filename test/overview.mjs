@@ -21,10 +21,11 @@ const { Sim } = await import("../dist/game/sim.js");
 const { createRng } = await import("../dist/game/sim-math.js");
 const { GameStrings } = await import("../dist/data/gamestrings.js");
 const { Screen } = await import("../dist/gfx/screen.js");
-const { createScreen, MarkerMode, placeNextMarker, councilRefusal, markerMessageText, OverviewScreen, CouncilScreen } = await import("../dist/game/screens/index.js");
+const { createScreen, MarkerMode, placeNextMarker, councilRefusal, markerMessageText, pressMarkerKey, OverviewScreen, CouncilScreen } = await import("../dist/game/screens/index.js");
 const { Game } = await import("../dist/game/game.js");
 const { overviewColours, coverageMap, detectionMap, scrollForClick, clampScroll, OVERVIEW } = await import("../dist/game/screens/overview.js");
 const { GameImage } = await import("../dist/game/screens/image.js");
+const { decodePicture } = await import("../dist/data/picture.js");
 const { mainBackground } = await import("../dist/game/screens/planar.js");
 
 const disk1 = new Uint8Array(fs.readFileSync(disk1Path));
@@ -168,7 +169,8 @@ check(
   const objects = fakeObjects();
   const scroll = { x: 10, y: 12 };
   const clickSounds = [];
-  const { state, ctx } = fresh({ objects, scroll, sound: (id) => clickSounds.push(id) });
+  const { state, ctx } = fresh({ objects, scroll, sound: (id) => clickSounds.push(id), disarmMarker: () => disarmed++ });
+  let disarmed = 0;
   const scene = createScreen("overview", ctx);
   const screen = new Screen();
   scene.draw(screen);
@@ -195,6 +197,7 @@ check(
   check("overview: map click scrolls the view and writes it back", scroll.x === 56 && scroll.y === 26 && state.word(OVERVIEW.scrollX) === 56);
   click(scene, 0xe8 + 8 * 2 + 1, 0x4a + 8 * 3 + 1);
   const pin = objects.markers[0];
+  check("overview: the preview click clears the armed marker flag ($311E)", disarmed === 1);
   check("overview: preview click places pin 1 at the clicked cell", pin.x === 58 && pin.y === 29);
   click(scene, 0xe8 + 8 * 2 + 1, 0x4a + 8 * 3 + 1);
   check("overview: same cell again lifts the pin", pin.y === 0xff);
@@ -265,8 +268,23 @@ check(
   mode.arm();
   const r3 = mode.click(objects, 20, 20);
   check("markers: all pins in use does nothing ($70) but still disarms", r3.action === "full" && r3.message === 0x70 && !mode.armed && objects.markers.every((m) => m.y === 1));
-  const text = markerMessageText(strings, 3);
-  check("markers: message $71 text is returned", Array.isArray(text) && text.length > 0);
+  check("markers: lifting names the pin lifted ($31BC)", r2.pin === 1);
+  // Keys 1-8 ($3202): a pin on the cell is lifted whichever key was pressed, and the text names the pin, not the key.
+  const keyed = fakeObjects();
+  const placed = pressMarkerKey(keyed, 4, 9, 9);
+  const lifted = pressMarkerKey(keyed, 7, 9, 9);
+  check("markers: key 4 places pin 4 ($71)", placed.message === 0x71 && placed.pin === 4);
+  check("markers: key 7 on that cell lifts pin 4 ($72) and names pin 4", lifted.message === 0x72 && lifted.pin === 4 && keyed.markers.every((m) => m.y === 0xff));
+  ["English", "French", "German", "Italian"].forEach((language, l) => {
+    const table = new GameStrings(disk1, l);
+    for (const message of [0x71, 0x72]) {
+      const at = (table.data[message * 2] << 8) | table.data[message * 2 + 1];
+      const raw = table.data.subarray(at, table.data.indexOf(0, at + 1));
+      const text = markerMessageText(table, 3, message);
+      // The first byte is the offset of the digit in the text after it.
+      check(`markers: ${language} message $${message.toString(16)} carries the digit at its offset and drops the offset byte`, text.length === raw.length - 1 && text[raw[0]] === 0x33 && text.every((c, i) => i === raw[0] || c === raw[i + 1]), `${text.length}/${raw.length}`);
+    }
+  });
 }
 
 // --- the council room ----------------------------------------------------------------------------------------
@@ -466,6 +484,27 @@ check(
     "blink: a press off the map restarts the loop at once ($F2C4 -> $F208)",
     toggles(openOverview(), 40, (i) => (i === 5 ? down(...offMap) : i === 6 ? up(...offMap) : idleAt())) === "14,24,34",
   );
+}
+
+// ---- legend panels ($F560) -------------------------------------------------------------------------------------------------
+// The original wipes six-row strips of both panels with the window texture (rows 70..77 of the main picture, phase y & 7) before
+// it writes; compared pixel for pixel with the running original (notes/formats/capture-harness.md section 11).
+{
+  const ctx = { disk: disk1, world: new World(new GameState(disk2, records[1].block), loadMap(disk2, records[1])), strings, objects: fakeObjects() };
+  const main = mainBackground(disk1).pixels;
+  const picture = decodePicture(disk1, { first: 0x2e8, last: 0x2f6 }).pixels;
+  const scene = new OverviewScreen(ctx);
+  const screen = new Screen();
+  scene.draw(screen);
+  const texture = (x, y) => main[(70 + (y & 7)) * 320 + 80 + (x & 7)];
+  // Right half of each panel strip, past the longest label: x 296..311 (byte 17 of the right strip) has no text.
+  const rows = [168, 169, 170, 171, 172, 173, 176, 177, 178, 179, 180, 181, 184, 185, 186, 187, 188, 189, 190];
+  // The 17th byte of a strip is not reached by the 16-byte label wipe, so row 190 (the label wipe at y 185) keeps the picture there.
+  const cells = rows.filter((y) => y !== 190).flatMap((y) => Array.from({ length: 8 }, (_, i) => [304 + i, y]));
+  check("the legend strips hold the window texture ($51E6), 17 bytes wide", cells.every(([x, y]) => screen.pixels[y * 320 + x] === texture(x, y)));
+  check("the picture under the strips differs from the texture (the check can fail)", cells.some(([x, y]) => picture[y * 320 + x] !== texture(x, y)));
+  const between = [174, 175, 182, 183, 190].flatMap((y) => Array.from({ length: 8 }, (_, i) => [304 + i, y]));
+  check("the rows between the strips keep the overview picture", between.every(([x, y]) => screen.pixels[y * 320 + x] === picture[y * 320 + x]));
 }
 
 console.log(failed === 0 ? "all overview checks passed" : `${failed} overview check(s) FAILED`);

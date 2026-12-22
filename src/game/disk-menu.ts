@@ -13,7 +13,7 @@
 import { COLOR, drawGameText } from "../data/gamefont.js";
 import { readMusicLabels } from "../data/gameimage.js";
 import type { GameStrings } from "../data/gamestrings.js";
-import { decodePicture, type SectorRange } from "../data/picture.js";
+import { decodePicture, PICTURES, type SectorRange } from "../data/picture.js";
 import { Screen } from "../gfx/screen.js";
 import type { Input } from "./intro.js";
 import { MUSIC_LIST, MUSIC_PROMPT_STRING, MUSIC_TRACK_ROWS, musicRowAt } from "./music-select.js";
@@ -96,13 +96,6 @@ export const TUTORIAL_LOADED_FRAMES = 1;
  */
 export const LOAD_OPEN_STRING = 0x13a;
 /**
- * `$855A` (icon 2, after its click): "Insert scenario disk in internal drive and click mouse button..", printed on the list prompt by
- * `$8462` (`move.w #$13B,d0`). `$2E48` then waits for the left button to go DOWN with a raw poll (`btst.b #6,$bfe001`): no latch,
- * no row or icon test, and the right button is not read. The list opens after that press (`$84F4` erases this line first).
- * The remake shows it while its scenario wait runs (game.ts `awaitScenarioPress`).
- */
-export const SCENARIO_WAIT_STRING = 0x13b;
-/**
  * `$865A` (mode 3, after the disk check): `move.w #$13D,d0; bsr $85CA`. `$85CA` prints d0 on the list prompt (`$8462`, first line, y `$A3`)
  * and then draws the ten scenario rows (`$85D2`-`$85F8`). The prompt is shown while the list is open, until a pick replaces it
  * (`SCENARIO_LOADED_STRING`) or the list closes. Static trace, Disk.1 raw bytes (2026-11-14, notes/formats/game-proper.md).
@@ -141,8 +134,7 @@ export const SAVE_NAME_EDIT_STRING = 0x142;
  * The two message areas. `$8462` (the list prompt) prints a first line at y `$A3` and a second at `$AC`, erasing 37 bytes (296 pixels)
  * from x 8 first (`$539E` = `$51E6` + text); `$84F4` clears both prompt lines 38 bytes wide. `$83A2` (the handlers' results) prints at
  * y `$B5` and `$BE`, erasing 37 bytes first. Each erase is 6 scanlines tall and replaces the pixels with the 8-row pattern at `$5D7A`
- * (`$16D6A` while the disk menu runs), sampled from the displayed picture by `$4F92`; the remake reconstructs this pattern from the decoded
- * menu image at the same source coordinates.
+ * (`$16D6A` while the disk menu runs), sampled from the main picture by `$4F92` (see `MESSAGE_PATTERN_SAMPLE`).
  * `$82B8` (close the list) clears only the prompt lines and the ten rows, never the result lines.
  */
 export const MESSAGE_AREA = {
@@ -152,7 +144,11 @@ export const MESSAGE_AREA = {
   lineHeight: 6,
 } as const;
 
-/** `$4F92`: the menu pattern is sampled from byte column 19, rows 70..77 of each displayed bitplane. */
+/**
+ * `$4F92`: the pattern is sampled from byte column 19, rows 70..77 of each displayed bitplane. It runs once, in the start-up (`$4E28`), while
+ * the MAIN picture is displayed; `$7E52` unpacks the disk picture later and only points `$5D7A` at the sampled block (`$7EA6`). OBSERVED:
+ * the erased strips of the running original hold the main picture's block, which occurs nowhere on the disk picture.
+ */
 export const MESSAGE_PATTERN_SAMPLE = { x: 19 * 8, y: 70 } as const;
 
 /**
@@ -177,18 +173,18 @@ export const DISK_LIST_GEOMETRY = {
 
 /**
  * `$53xx` opaque text, `$51E6` erase: fills `rows` scanlines from y, `bytes` bytes wide from the byte that holds x (`x / 8`, so the
- * fill starts at `floor(x / 8) * 8`), with the eight-pixel pattern sampled from `background` at `MESSAGE_PATTERN_SAMPLE`. Pattern row =
+ * fill starts at `floor(x / 8) * 8`), with the eight-pixel pattern sampled from `picture` (the main picture) at `MESSAGE_PATTERN_SAMPLE`. Pattern row =
  * screen row & 7; pattern column = screen column & 7. `$51E6` (static, Disk.1): `d2` = `bytes` (the caller's `d2 + 1` loop count),
  * the strip starts at `y * 40 + x / 8`, and the sampled block is repeated per row with the phase `y & 7`.
  */
-export function eraseBandPattern(screen: Screen, background: Uint8Array, x: number, y: number, bytes: number, rows: number): void {
+export function eraseBandPattern(screen: Screen, picture: Uint8Array, x: number, y: number, bytes: number, rows: number): void {
   const sample = MESSAGE_PATTERN_SAMPLE;
   const left = Math.floor(x / 8) * 8;
   for (let row = y; row < y + rows; row++) {
     const patternY = row & 7;
     for (let px = left; px < left + bytes * 8; px++) {
       const source = (sample.y + patternY) * 320 + sample.x + (px & 7);
-      screen.set(px, row, background[source]);
+      screen.set(px, row, picture[source]);
     }
   }
 }
@@ -238,14 +234,16 @@ const EMPTY: Line = { index: 0, codes: [] };
 export class DiskMenuScene {
   readonly screen = new Screen();
   private readonly background: Uint8Array;
+  /** The main picture's pixels, which hold the erase pattern. */
+  private readonly pattern: Uint8Array;
   private readonly musicLabels: number[][];
   // The labels of the open list's rows (the music names, or the record names of the scenario list).
   private rowLabels: readonly (readonly number[])[] = [];
   private list: DiskListKind = "closed";
   private prompt: [Line, Line] = [EMPTY, EMPTY];
   private info: [Line, Line] = [EMPTY, EMPTY];
-  // `$82B8` clears both prompt rows at setup/close (38 bytes). Result rows start untouched and are erased at print/timeout (37 bytes).
-  private promptEraseBytes: [number, number] = [MESSAGE_AREA.prompt.clearBytes, MESSAGE_AREA.prompt.clearBytes];
+  // The prompt rows are erased 38 bytes wide when the menu opens (`$82B8`); a later 37-byte print leaves the last byte erased. Result rows
+  // start untouched and are erased at print/timeout (37 bytes).
   private infoEraseBytes: [number, number] = [0, 0];
   private infoFrames = 0;
   private wasDown = true; // ignore the click that opened the menu
@@ -263,6 +261,9 @@ export class DiskMenuScene {
   ) {
     decodePicture(disk, DISK_MENU_PICTURE, this.screen);
     this.background = this.screen.pixels.slice();
+    const main = new Screen();
+    decodePicture(disk, PICTURES.main, main);
+    this.pattern = main.pixels;
     this.musicLabels = readMusicLabels(disk);
     this.draw();
   }
@@ -355,7 +356,6 @@ export class DiskMenuScene {
   closeList(): void {
     this.list = "closed";
     this.prompt = [EMPTY, EMPTY];
-    this.promptEraseBytes = [MESSAGE_AREA.prompt.clearBytes, MESSAGE_AREA.prompt.clearBytes];
     this.hover = -1;
     this.draw();
   }
@@ -381,15 +381,13 @@ export class DiskMenuScene {
   /**
    * `$865A` (mode 3): the scenario list over the disk picture. `$85CA` prints `$13D` on the list prompt, then the rows are drawn
    * (`$85D2`-`$85F8`), one per record name (`names`, at most the ten rows of the list). The list stays open: a right click does nothing
-   * (no original route) and it closes only through EXIT (icon 5) or a page icon; a row release picks (`scenario` result). `pressPending`: opened by icon 2's wait (`$2E48`),
-   * so a button still down at the next update is a press (the first list poll, `$50B2`); without it the button is taken as up.
+   * (no original route) and it closes only through EXIT (icon 5) or a page icon; a row release picks (`scenario` result).
    */
-  openScenarioList(names: readonly (readonly number[])[], pressPending: boolean): void {
+  openScenarioList(names: readonly (readonly number[])[]): void {
     this.list = "scenario";
     this.hover = -1;
     this.rowLabels = names.slice(0, MUSIC_LIST.rows);
     this.printPrompt(SCENARIO_OPEN_STRING);
-    if (pressPending) this.wasDown = false;
   }
 
   /**
@@ -399,19 +397,17 @@ export class DiskMenuScene {
    */
   printPrompt(index: number): void {
     this.prompt = [this.line(index), EMPTY];
-    this.promptEraseBytes = [MESSAGE_AREA.prompt.printBytes, this.promptEraseBytes[1]];
     this.draw();
   }
 
   /**
-   * The open list's rows, as `$1006` and `$85CA` draw them (`$539E` per row): the `$51E6` erase, then the hover bar on the hovered row,
-   * then the text in colour 1 (`$156AB`). Blank rows (the music list's rows 4-9) are erased too.
+   * The open list's rows, as `$1006` and `$85CA` draw them, over the erased rows (`draw`): the hover bar on the hovered row, then the text in
+   * colour 1 (`$156AB`).
    */
   private drawRows(): void {
     const g = DISK_LIST_GEOMETRY;
     this.rowLabels.forEach((label, i) => {
       const y = g.y0 + i * g.pitch;
-      eraseBandPattern(this.screen, this.background, g.labelX, y, g.eraseBytes, g.eraseRows);
       if (i === this.hover) {
         for (let py = y; py < y + g.barHeight; py++) {
           for (let px = g.barX; px < g.barX + g.barWidth; px++) this.screen.set(px, py, g.barColor);
@@ -425,12 +421,15 @@ export class DiskMenuScene {
     const screen = this.screen;
     screen.pixels.set(this.background);
     const a = MESSAGE_AREA;
-    this.fillMessageErase(a.prompt.y[0], this.promptEraseBytes[0]);
-    this.fillMessageErase(a.prompt.y[1], this.promptEraseBytes[1]);
+    this.fillMessageErase(a.prompt.y[0], a.prompt.clearBytes);
+    this.fillMessageErase(a.prompt.y[1], a.prompt.clearBytes);
     this.fillMessageErase(a.info.y[0], this.infoEraseBytes[0]);
     this.fillMessageErase(a.info.y[1], this.infoEraseBytes[1]);
     this.prompt.forEach((line, i) => drawGameText(this.disk, screen, line.codes, a.x, a.prompt.y[i], COLOR.text));
     this.info.forEach((line, i) => drawGameText(this.disk, screen, line.codes, a.x, a.info.y[i], COLOR.text));
+    // `$82B8` erases the ten rows when the menu opens (`$7EE2`) and when a list closes; an opening list erases them again.
+    const g = DISK_LIST_GEOMETRY;
+    for (let i = 0; i < MUSIC_LIST.rows; i++) eraseBandPattern(screen, this.pattern, g.labelX, g.y0 + i * g.pitch, g.eraseBytes, g.eraseRows);
     if (this.list !== "closed") this.drawRows();
     if (this.flipped >= 0) {
       const r = DISK_MENU_BUTTONS[this.flipped];
@@ -442,14 +441,13 @@ export class DiskMenuScene {
 
   /** `$51E6` repeats the sampled eight-pixel row at each eight-pixel horizontal step, with screen-y phase (`eraseBandPattern`). */
   private fillMessageErase(y0: number, bytes: number): void {
-    eraseBandPattern(this.screen, this.background, MESSAGE_AREA.x, y0, bytes, MESSAGE_AREA.lineHeight);
+    eraseBandPattern(this.screen, this.pattern, MESSAGE_AREA.x, y0, bytes, MESSAGE_AREA.lineHeight);
   }
 
   /**
-   * The result lines' countdown (`$83F2`), one step per frame. Split out so a caller that does not run the menu's `update` (the
-   * scenario wait, which is a raw button poll in the original) still lets the lines expire.
+   * The result lines' countdown (`$83F2`), one step per frame.
    */
-  tickInfo(): void {
+  private tickInfo(): void {
     if (this.infoFrames > 0 && --this.infoFrames === 0) {
       this.info = [EMPTY, EMPTY];
       this.infoEraseBytes = [MESSAGE_AREA.info.printBytes, MESSAGE_AREA.info.printBytes];

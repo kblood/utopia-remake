@@ -8,7 +8,7 @@
 //       saves the HELD session when a scene is held (the original would ask for a save disk); its BACK returns to the list, and a
 //       successful save stays on the save page with `$141` as its status line (the traced `$89B4` tail leaves `$938D` = 1, the mode-1
 //       save list, which the remake's page stands in for; the scenario list is not shown after a save).
-//     2 scenario `$8632` -> `$855A`: prints `$13B`, waits for a fresh left press (`$2E48`), then `$865A` redraws the list (`$13D`).
+//     2 scenario `$8632`: the slave's disk check (no prompt, no wait), then `$865A` redraws the list (`$13D`).
 //     3 format `$8314`: no `$938D` write, but every exit calls `$82B8` (close, erase the prompt) before `bra $7EF6`; the remake closes the list
 //       and prints its note (the floppy format itself is not modelled).
 //     4 music on/off `$1062`: no mode write, result line only; the list stays.
@@ -42,7 +42,7 @@ globalThis.localStorage = {
 
 const { GameStrings } = await import("../dist/data/gamestrings.js");
 const { Game } = await import("../dist/game/game.js");
-const { DISK_BUTTON, DISK_LIST_GEOMETRY, DISK_MENU_BUTTONS, NO_GAME_TO_SAVE_STRING, SAVE_DONE_STRING, SCENARIO_OPEN_STRING, SCENARIO_LOADED_STRING, SCENARIO_WAIT_STRING, TUTORIAL_LOADED_FRAMES, TUTORIAL_LOADING_FRAMES } = await import("../dist/game/disk-menu.js");
+const { DISK_BUTTON, DISK_LIST_GEOMETRY, DISK_MENU_BUTTONS, NO_GAME_TO_SAVE_STRING, SAVE_DONE_STRING, SCENARIO_OPEN_STRING, SCENARIO_LOADED_STRING, TUTORIAL_LOADED_FRAMES, TUTORIAL_LOADING_FRAMES } = await import("../dist/game/disk-menu.js");
 const { MENU_PANEL } = await import("../dist/game/menu.js");
 const { readSlot } = await import("../dist/game/save.js");
 const { SYS } = await import("../dist/game/sim.js");
@@ -119,8 +119,6 @@ const tapRow = (row) => {
 // Icon 2's wait then the second press that opens the list (the press lands off the rows: it picks nothing).
 const openList = () => {
   iconClick(DISK_BUTTON.scenario);
-  frame(true, 0, 0);
-  frame(false, 0, 0);
 };
 const rightClick = () => {
   idle();
@@ -155,7 +153,6 @@ const SAVED_PROMPT = `${SAVE_DONE_STRING},0`; // `$141`, the save tail's message
 const SAVED_STATUS = strings.get(SAVE_DONE_STRING).join(); // `$141` as the remake save page's status line (codes)
 const onSavePage = () => game.stage === "save" && game.menu !== null && game.diskMenu === null;
 const statusCodes = () => (game.menu?.promptCodes ? game.menu.promptCodes.join() : "none");
-const WAIT_PROMPT = `${SCENARIO_WAIT_STRING},0`;
 const OPEN_PROMPT = strings.get(SCENARIO_OPEN_STRING).join();
 
 // A game proper (scenario 0 started, the boot session closed) with the list open and one scenario picked (row 1, held).
@@ -332,13 +329,10 @@ for (let n = 0; n < TUTORIAL_LOADING_FRAMES + TUTORIAL_LOADED_FRAMES; n++) idle(
 check("icon 6 enters the tutorial by itself (stage map, scenario 0, list and held scene gone)", game.stage === "map" && game.scenario === 0 && game.diskMenu === null && game.heldScene === null);
 check("the tutorial scene has its tutorial flag (`$156AA` bit 7 -> SYS.tutorialMode)", (game.map.sim.sysFlags & SYS.tutorialMode) !== 0, `flags ${game.map.sim.sysFlags}`);
 
-// ---- 8. Scenario (icon 2) with the list open: the wait prints $13B, the second press reopens the list with $13D ---------------
+// ---- 8. Scenario (icon 2) with the list open: it opens again with $13D, without a prompt for the disk ---------------------------
 listWithPick();
 iconClick(DISK_BUTTON.scenario);
-check("icon 2 with the list open prints the wait's $13B on the list prompt (no row is picked)", prompt() === WAIT_PROMPT && game.heldScene?.index === 1, `prompt ${prompt()} held ${game.heldScene?.index}`);
-frame(true, 0, 0); // the second press (`$2E48`) reopens the list
-frame(false, 0, 0);
-check("the second press reopens the scenario list ($13D) with the scene still held (index 1)", onList() && game.diskMenu.promptCodes?.join() === OPEN_PROMPT && game.heldScene?.index === 1, `prompt ${prompt()}`);
+check("icon 2 with the list open shows the list again ($13D) with the scene still held (index 1)", onList() && game.diskMenu.promptCodes?.join() === OPEN_PROMPT && game.heldScene?.index === 1, `prompt ${prompt()}`);
 tapRow(3);
 check("a row pick after the reopen works (scenario 3 held, the list still open)", onList() && game.heldScene?.index === 3 && prompt() === SCENARIO_PROMPT);
 

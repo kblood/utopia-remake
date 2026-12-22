@@ -57,6 +57,10 @@ export const PATCHED_TEXT_MESSAGE = -1;
 // String indices the original shows in the log panel rather than on the message line.
 const LOG_INDICES = new Set([
   82, 98, 99, 101, 108, 109, 110, 141, 143, 148, 149, 150, 179, 197, 198, 199, 200, 215, 218, 219, 221, 223, 238, 239, 265, 285, 299, 300, 343, 390,
+  // Reached through a branch or a register instead of a constant next to the `$5A8C` call: virus end ($10F1C), trade computer
+  // failure end ($10FB4), eclipse end ($11004), crime reports ($10CAC, two of them through $11714/$11716), strike end ($1142A),
+  // the pollution steps ($A938), tank defection ($11606) and the meteor warning ($1166E).
+  216, 217, 220, 222, 271, 272, 281, 282, 288, 289, 286, 381, 382, 384, 385, 386,
 ]);
 
 /** Where `Messages.post` put a message: the message line, the log panel, or nowhere (empty text). */

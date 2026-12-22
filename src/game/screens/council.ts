@@ -123,7 +123,7 @@ export class CouncilScreen implements ScreenScene {
       }
       return "running";
     }
-    if (input.keys) input.keys.length = 0; // the room reads no key (screens.md section 9)
+    // The room reads no key (screens.md section 9); a key pressed here stays in the batch for the map's key cell.
     if (this.step === "press") {
       if (input.leftButton) this.step = "release";
       return "running";

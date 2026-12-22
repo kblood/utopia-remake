@@ -277,8 +277,9 @@ export class NumberEntry {
     }
   }
 
-  draw(ui: Ui, screen: Screen): void {
+  /** `color`: the text colour cell `$156AB` as the caller left it (`$539E` reads it): 1 for every entry except the tank count. */
+  draw(ui: Ui, screen: Screen, color: number = COLOR.text): void {
     ui.erase(screen, this.x, this.y, this.widthBytes);
-    ui.text(screen, ascii(this.digits + "-"), this.x, this.y, COLOR.text);
+    ui.text(screen, ascii(this.digits + "-"), this.x, this.y, color);
   }
 }

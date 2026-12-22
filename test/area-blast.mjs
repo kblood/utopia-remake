@@ -17,7 +17,7 @@ if (!fs.existsSync(disk1Path) || !fs.existsSync(disk2Path)) {
   process.exit(0);
 }
 
-const { readScenarioRecords, loadMap, loadTileSet } = await import("../dist/data/scenario.js");
+const { readScenarioRecords, loadMap, loadTileSet, MAP_WIDTH } = await import("../dist/data/scenario.js");
 const { loadSprites } = await import("../dist/data/sprites.js");
 const { GameStrings } = await import("../dist/data/gamestrings.js");
 const { GameState, A } = await import("../dist/game/state.js");
@@ -92,6 +92,20 @@ const COUNTER = 0x1346a;
   const ground = [];
   builder.demolish(...ONE, ground); // now cleared ground ($38): the clearing path ($739E) builds no list
   check("Builder.demolish: clearing ground lists nothing", ground.length === 0);
+  // $72C0 takes the tile from the map word in A6 and the coordinates from $142BA/$142BC: with A6 on cleared ground ($7334) the
+  // building at the coordinates stays and the ground cell is cleared ($739E); with A6 on a building tile the record goes.
+  {
+    const w = newWorld();
+    const b = new Builder(w, readFlagTable(disk1), readWeights(disk1), () => {});
+    const tileAt = (x, y) => w.cells[y * MAP_WIDTH + x] & 0x3ff;
+    const rubble = { x: ONE[0] - 1, y: ONE[1] };
+    w.cells[rubble.y * MAP_WIDTH + rubble.x] = 0x38;
+    const list = [];
+    const before = tileAt(...ONE);
+    const done = b.demolish(...ONE, list, true, rubble);
+    check("Builder.demolish with another tile cell: rubble there is cleared, the building at the coordinates stays",
+      done && list.length === 0 && tileAt(rubble.x, rubble.y) === 0x9e && tileAt(...ONE) === before && b.findObject(...ONE) >= 0);
+  }
   const refused = [];
   messages.length = 0;
   const refusedCell = [5, 5]; // map border / not demolishable: refusal message $58
@@ -252,6 +266,7 @@ const COUNTER = 0x1346a;
     const morale = state.signedLong(A.morale);
     sim.eventMineCollapse(100);
     check("mine collapse ($11090 calls $7372 alone): the mine is gone but no blast sound, no sprite, no damage counter",
+      state.word(0x142ba) === ONE[0] && state.word(0x142bc) === ONE[1] && // $110CA: the scratch words of the demolished cell
       (o[slot] === 0 && o[slot + 1] === 0) && sounds.length === 0 && scene.objects.pool.count === 0 && state.word(COUNTER) === before && state.signedLong(A.morale) < morale);
   }
   {
@@ -264,7 +279,9 @@ const COUNTER = 0x1346a;
     const before = state.word(COUNTER);
     const originalDemolishAt = sim.demolishAt;
     let bombFootprint = [];
+    let words = "";
     sim.demolishAt = (x, y, bombing) => {
+      words = `${state.word(0x142ba)},${state.word(0x142bc)}|${x},${y}`; // $10D58 stores the cell before $12332
       bombFootprint = originalDemolishAt(x, y, bombing);
       return bombFootprint;
     };
@@ -272,7 +289,7 @@ const COUNTER = 0x1346a;
     const gone = had - objects(scene.world).length;
     const effectCells = scene.objects.effectSlots.filter(Boolean).map((e) => `${e.x},${e.y}`).sort();
     check("arson ($10D60 calls $12332): one building bombed, counter +1, and half-volume sounds/effects match its exact footprint",
-      message === 0x119 && gone === 1 && state.word(COUNTER) === before + 1 && bombFootprint.length > 0 &&
+      message === 0x119 && gone === 1 && words.split("|")[0] === words.split("|")[1] && state.word(COUNTER) === before + 1 && bombFootprint.length > 0 &&
       sounds.length === bombFootprint.length && sounds.every((s) => s.volume === 32) &&
       effectCells.length === 0,
       `msg=${message} gone=${gone} footprint=${bombFootprint.length} sounds=${sounds.length} effects=${effectCells}`);

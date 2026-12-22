@@ -10,7 +10,7 @@ import { createSfx } from "./audio/sfx.js";
 import { Game } from "./game/game.js";
 import { KEYPAD_ENTER_TOKEN, keypadToken } from "./game/intro.js";
 import type { Screen } from "./gfx/screen.js";
-import { drawPointer, POINTER_ARROW, POINTER_CELL_HOVER, readBootPointer, readPointer } from "./gfx/pointer.js";
+import { drawPointer, POINTER_ARROW, readBootPointer, readPointer } from "./gfx/pointer.js";
 import { FrameClock } from "./browser/frame-clock.js";
 import { InputState } from "./browser/input-state.js";
 import { mapClientToScreen, SCREEN_HEIGHT as HEIGHT, SCREEN_WIDTH as WIDTH } from "./browser/pointer-map.js";
@@ -79,7 +79,6 @@ async function runGame(
   if (disk4) game.setDisk4(disk4.bytes, disk4.name);
   if (started.warnings.length > 0) status.textContent += ` (${started.warnings.map((w) => w.message).join(" ")})`;
   const pointerArrow = readPointer(disk, POINTER_ARROW);
-  const pointerCellHover = readPointer(disk, POINTER_CELL_HOVER);
   const pointerBoot = readBootPointer(disk);
   const wake = (): void => {
     music.resume();
@@ -153,9 +152,9 @@ async function runGame(
       ctx.fillStyle = "#000";
       ctx.fillRect(0, 0, WIDTH, HEIGHT);
       const rgba = active.toRgba();
-      if (game.pointerVisible) {
+      if (game.pointerVisible && !game.pointerOverCell) {
         const point = game.pointerPoint(input.pointerX, input.pointerY);
-        const pointer = game.pointerUsesBootSprite ? pointerBoot : game.pointerUsesCellHover ? pointerCellHover : pointerArrow;
+        const pointer = game.pointerUsesBootSprite ? pointerBoot : pointerArrow;
         drawPointer(pointer, active, rgba, point.x, point.y);
       }
       ctx.putImageData(new ImageData(rgba, WIDTH, HEIGHT), 0, 0);

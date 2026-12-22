@@ -34,6 +34,9 @@ function fresh(scenario = 0, seed = 1) {
   return { state, world, sim };
 }
 
+// The F3 report's tax copy `$144FC`: the program image's 10, which `$866E` leaves alone (OBSERVED at a first scenario start).
+check("a first game shows the tax 10 before its first month ends ($144FC)", fresh().state.long(0x144fc) === 10 && fresh(3).state.long(0x144fc) === 10);
+
 // --- arithmetic helpers -----------------------------------------------------------------
 check("mulu is low-word", mulu(0x10005, 3) === 15);
 check("divuQ", divuQ(1000, 7) === 142);
@@ -360,6 +363,18 @@ for (let sc = 0; sc < records.length; sc++) {
   check("mine collapse: a mine is demolished", hit.length === 1 && state.word(0x133c2) === 1 && last !== undefined);
   check("mine collapse: morale drops", state.signedLong(A.morale) < morale);
   check("mine collapse: message", sim.messages.includes(0xdf));
+}
+
+// $111A6: the requisition of scientists patches its numbers into the dialog's strings and posts nothing to the message line.
+for (const accept of [true, false]) {
+  const { state, world } = fresh();
+  const sim = new Sim(world, { rng: () => 0, decide: () => accept });
+  state.setLong(0x13142, 24);
+  state.setLong(0x135ba, 40000);
+  sim.messages.length = 0;
+  sim["eventScientistsRequisition"](100);
+  const asked = sim.events.some((e) => e.kind === "offer" && e.what === "scientists" && e.accepted === accept);
+  check(`scientist requisition (${accept ? "accepted" : "refused"}): the dialog comes, no message line is posted`, asked && !sim.messages.includes(0xe5) && !sim.messages.includes(0xe6), JSON.stringify(sim.messages));
 }
 
 // --- tank requisition ($11280) --------------------------------------------------------------------

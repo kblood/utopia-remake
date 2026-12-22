@@ -1027,6 +1027,15 @@ export class EnemySystem {
     }
   }
 
+  // `$11950` (walkers) and `$11AD0` (bombers) call `$1266A` after the step without looking whether the step destroyed the unit
+  // (it walked or flew off the map, died in acid, crashed); only `$11AB4` (type 26) tests the type byte first. `$4732` has
+  // cleared x and y of the freed record, so that scan starts at cell (0, 0), whose first neighbour (0, -1) is the $73FF border:
+  // the clock byte is read and nothing else happens (enemies.md section 6; seen in a long idle capture of the original).
+  private attackAfterStep(e: Enemy, alive: boolean): void {
+    if (alive) this.attack(e);
+    else if (this.clock?.enemyTick) this.sim.todLow();
+  }
+
   // ---- the main-loop pass -------------------------------------------------------------------------------------
 
   // One pass of $333A after the own tanks: ships, enemy ground units, enemy aircraft. `source` runs each of the three loops:
@@ -1081,7 +1090,7 @@ export class EnemySystem {
         walkerStep(g, this.walkEnv);
         if (g.targetX & 0x80) g.mode = 6; // the order is finished
       }
-      if (this.isGround(g)) this.attack(g);
+      this.attackAfterStep(g, this.isGround(g));
     } else if (g.type === ENEMY_CRUSHER) {
       this.crusher(g);
     } else {
@@ -1134,7 +1143,9 @@ export class EnemySystem {
       if (a.type === ENEMY_KAMIKAZE && this.isAir(a)) this.attackFromAir(a);
     } else {
       this.bomber(a);
-      if (this.isAir(a)) this.attackFromAir(a);
+      const alive = this.isAir(a);
+      this.attackAfterStep(a, alive);
+      if (alive) a.waiting = false; // $11ADE, as in attackFromAir
     }
   }
 
@@ -1217,9 +1228,13 @@ export class EnemySystem {
       if (a.aux < a.lift) return;
       const x = a.x;
       const y = a.y;
+      // $11A4E: `$12332` gets the map word the slot's +$16 names (A5 after `$11C30`), the coordinates come from x/y. After a
+      // target that was already gone (mode 6) the first step runs on the old velocity without a new claim; when it ends on the
+      // new target, the dive starts with the pointer still on the cell before it, and the bomb tests and clears that cell.
+      const claimed = resolveCellFlagPointer(this.airFlagPointers[this.airSlots.indexOf(a)] ?? 0);
       this.destroyAir(a, false);
       this.setBombCell(x, y);
-      this.sim.bomb(x, y);
+      this.sim.bomb(x, y, claimed.kind === "playable" ? { x: claimed.x, y: claimed.y } : undefined);
     } else {
       this.airMove(a);
     }

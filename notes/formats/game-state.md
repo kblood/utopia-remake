@@ -134,7 +134,7 @@ Required staff = count(+$C) * 10; pool 6 uses *20. [V]
 | $144F0 | pollution counter (default 50), reduced by research | V |
 | $144F4 | per-capita tax per month (default 10) | V |
 | $144F8 | tax chosen for next year (default 10); applied at year change | V |
-| $144FC | copy of tax for display ($A010) | V |
+| $144FC | copy of tax for display ($A010); 10 in the image, not touched by `$866E` | V |
 | $142F2 | grant copy; $142F6, $142FA | income pieces: $142FA = pop*tax | V |
 | $142E2/$142EE/$14302/$14312/$14316/$1431A/$14326 | statistics: this month ($142E2..), cumulative year ($14316..), previous year ($14302..) | V (copy flow) |
 | $1433A | air stock before the month's update (sum of stored in two air plants) | V |

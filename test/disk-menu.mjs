@@ -20,7 +20,7 @@ const dm = await import("../dist/game/disk-menu.js");
 const ms = await import("../dist/game/music-select.js");
 const { GameStrings } = await import("../dist/data/gamestrings.js");
 const { COLOR } = await import("../dist/data/gamefont.js");
-const { decodePicture } = await import("../dist/data/picture.js");
+const { decodePicture, PICTURES } = await import("../dist/data/picture.js");
 const { Screen } = await import("../dist/gfx/screen.js");
 
 const disk1 = new Uint8Array(fs.readFileSync(d1));
@@ -105,18 +105,24 @@ const contains = (from, to, pattern) => hex(from, to - from).includes(pattern);
 
 // ---- helpers --------------------------------------------------------------------------------------------------------------------
 const originalPicture = decodePicture(disk1, dm.DISK_MENU_PICTURE, new Screen());
+// The pattern comes from the main picture (`$4F92`, called once at start-up), byte column 19, rows 70..77. Written out, not read from the engine.
+const mainPicture = decodePicture(disk1, PICTURES.main, new Screen());
+const sx = 152, sy = 70;
 const erasePattern = (pixels, y0, bytes) => {
   const result = pixels.slice();
-  const { x: sx, y: sy } = dm.MESSAGE_PATTERN_SAMPLE;
   for (let y = y0; y < y0 + dm.MESSAGE_AREA.lineHeight; y++) {
     for (let x = dm.MESSAGE_AREA.x; x < dm.MESSAGE_AREA.x + bytes * 8; x++) {
-      result[y * 320 + x] = originalPicture.pixels[(sy + (y & 7)) * 320 + sx + (x & 7)];
+      result[y * 320 + x] = mainPicture.pixels[(sy + (y & 7)) * 320 + sx + (x & 7)];
     }
   }
   return result;
 };
 // `$7EE2 -> $82B8` clears both prompt strips on entry using 38 bytes each.
-const picture = { ...originalPicture, pixels: erasePattern(erasePattern(originalPicture.pixels, 0xa3, dm.MESSAGE_AREA.prompt.clearBytes), 0xac, dm.MESSAGE_AREA.prompt.clearBytes) };
+const picture = { ...originalPicture, pixels: erasePattern(erasePattern(originalPicture.pixels, 0xa3, 38), 0xac, 38) };
+// It also clears the ten list rows: 11 byte columns from x 56, 6 rows each.
+for (let row = 0; row < 10; row++) {
+  for (let y = 0x20 + 9 * row; y < 0x20 + 9 * row + 6; y++) for (let x = 56; x < 144; x++) picture.pixels[y * 320 + x] = mainPicture.pixels[(sy + (y & 7)) * 320 + sx + (x & 7)];
+}
 const input = { leftButton: false, rightButton: false, pointerX: 0, pointerY: 0, keys: [] };
 const frame = (scene, down, x, y, right = false) => {
   input.leftButton = down;
@@ -150,7 +156,7 @@ const lineEquals = (scene, kind, i, reference) => areaEquals(scene.screen, refer
 {
   const scene = newScene();
   check("the disk-menu picture is sectors $2CE-$2E4 of the table $8C8C", dm.DISK_MENU_PICTURE.first === 0x2ce && dm.DISK_MENU_PICTURE.last === 0x2e4);
-  check("landing page: the picture has the original 38-byte patterned prompt erases and unchanged palette", scene.screen.pixels.every((v, i) => v === picture.pixels[i]) && JSON.stringify(scene.screen.palette) === JSON.stringify(picture.palette));
+  check("landing page: the picture has the original erases ($82B8: both prompt lines 38 bytes, ten list rows 11 bytes, pattern of the main picture) and unchanged palette", scene.screen.pixels.every((v, i) => v === picture.pixels[i]) && JSON.stringify(scene.screen.palette) === JSON.stringify(picture.palette));
   check("nothing is open, nothing is printed, nothing is pressed", !scene.listOpen && scene.highlighted === -1 && scene.pressedIcon === -1 && scene.shownPrompt.join() === "0,0" && scene.shownInfo.join() === "0,0" && scene.infoFramesLeft === 0);
   check("nine inclusive 32 x 32 rectangles right of the list; indexes follow the table", dm.DISK_MENU_BUTTONS.length === 9 && dm.DISK_MENU_BUTTONS.every((r) => r.x1 - r.x0 === 31 && r.y1 - r.y0 === 31 && r.x0 > ms.MUSIC_LIST.x1) && dm.diskButtonAt(208, 24) === 0 && dm.diskButtonAt(239, 55) === 0 && dm.diskButtonAt(240, 55) === -1 && dm.diskButtonAt(239, 56) === -1 && dm.diskButtonAt(160, 70) === 7 && dm.diskButtonAt(287, 147) === 5);
   frame(scene, false, LIST_X, rowY(2));
@@ -236,20 +242,12 @@ for (let i = 0; i < 9; i++) {
 {
   const scene = newScene();
   check("openMusicList(true): the list opens, the prompt $190 is the first prompt line, no result line", scene.openMusicList(true) === true && scene.listOpen && scene.shownPrompt.join() === "400,0" && scene.shownInfo.join() === "0,0");
+  check("the prompt's 37-byte erase leaves the menu's 38th byte erased (x 304..311)", areaEquals(scene.screen, picture, 304, 0xa3, 8, 6) && !areaEquals(scene.screen, originalPicture, 304, 0xa3, 8, 6));
   check("the prompt is drawn at y $A3 and nothing else of the message areas changes", !lineEquals(scene, "prompt", 0, picture) && lineEquals(scene, "prompt", 1, picture) && lineEquals(scene, "info", 0, picture) && lineEquals(scene, "info", 1, picture));
   const rowsDrawn = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((row) => !areaEquals(scene.screen, picture, ms.MUSIC_LIST.labelX, 0x20 + 9 * row, 56, 6));
   check("the labels of rows 0-3 are drawn on the panel", rowsDrawn.slice(0, 4).every(Boolean));
   // `$1006` calls `$539E` for all ten rows (the erase `$51E6` runs before the text, blank or not): rows 4-9 hold the erase model's pixels, no text.
-  const erasedRow = (row) => {
-    const model = new Screen();
-    model.pixels.set(picture.pixels);
-    dm.eraseBandPattern(model, picture.pixels, ms.MUSIC_LIST.labelX, 0x20 + 9 * row, dm.DISK_LIST_GEOMETRY.eraseBytes, dm.DISK_LIST_GEOMETRY.eraseRows);
-    return model;
-  };
-  check("the blank rows 4-9 carry only the traced erase (the same pixels as the erase model, no text)", [4, 5, 6, 7, 8, 9].every((row) => {
-    const model = erasedRow(row);
-    return areaEquals(scene.screen, model, 56, 0x20 + 9 * row, 88, 6);
-  }));
+  check("the blank rows 4-9 carry only the traced erase (the same pixels as the erase model, no text)", [4, 5, 6, 7, 8, 9].every((row) => areaEquals(scene.screen, picture, 56, 0x20 + 9 * row, 88, 6)));
   check("an icon is untouched by the list", areaEquals(scene.screen, picture, 208, 24, 32, 32) && areaEquals(scene.screen, picture, 160, 116, 32, 32));
   const plain = scene.screen.pixels.slice();
   frame(scene, false, LIST_X, rowY(2));

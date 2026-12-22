@@ -39,7 +39,7 @@ streams since). A line is counted once; a line with two matched words counts as 
 | `formats/game-proper.md:251` | The sector table in Disk.1's own header is left over from the mastering tool. | Attempted. STATIC: every traced read of `$1453A` follows a scenario-disk check (`$888A`, `$8AF4`, `$E2D2`) and no read of Disk.1's records was found. The reason the table exists is not observable by trace or capture; stays HYPOTHESIS. |
 | `formats/music.md:33` | The in-game player and the boot-stage player behave identically (labelled HYPOTHESIS from matching structure). | Settled, note not edited (not owned): boot `$7C940`-`$7DDEB` and game `$15DE`-`$2A89` are byte-identical (`graphics-and-music-blocks.md`, compared 2026-11-28). The shared code is identical; each copy's callers and data still differ. |
 | `formats/music.md:97` | The remake's clearing of the selected track after the boot stop is an assumption. | Settled, note not edited (not owned): the boot code does not write `$1580`, but the game load `$7898E`-`$7899C` covers it with the image byte `$FF`; `$1062` reads a negative value as "none" (`$1088`). Matches the remake (`graphics-and-music-blocks.md` step 5). |
-| `formats/sfx.md:115` | Which in-game event each caller of `$12332` is. | Settled, note not edited (not owned): `$10D60` arson (event 19, handler `$10C72`); `$116B8` meteor (event 8, `$1160E`); `$11A50` kamikaze dive impact; `$11CFC` bomber drop; `$122AC` crusher entering a building cell; `$12798` random building bomb of the enemy attack `$1266A`. |
+| `formats/sfx.md:116` | Which in-game event each caller of `$12332` is. | Settled, note not edited (not owned): `$10D60` arson (event 19, handler `$10C72`); `$116B8` meteor (event 8, `$1160E`); `$11A50` kamikaze dive impact; `$11CFC` bomber drop; `$122AC` crusher entering a building cell; `$12798` random building bomb of the enemy attack `$1266A`. |
 | `formats/sfx.md:175` | The pause bit stays set across an F-key window. | Settled, note not edited (not owned): the only writers are `bset` at `$159C4` / `$15C02`, `bclr` at `$159FC` (reached from `$159A6` / `$15C0C`) and the byte write `$87C2` in the load reset; no window routine writes it. |
 | `formats/utopia-disks.md:71` | ADF A's code is the second game version the slave supports. | Not attempted: a static comparison would settle it, but the ADF images are not under `original/`. |
 
@@ -50,19 +50,19 @@ streams since). A line is counted once; a line with two matched words counts as 
 | `ARCHITECTURE.md:82` | Alien apparition artwork and palette parity. | Pixel capture with the apparition on screen. |
 | `ARCHITECTURE.md:88` | Browser pass timing and visual parity of the map background cadence. | Capture of consecutive map frames and pass timing. |
 | `HANDOFF-2026-11-07.md:11` | Seed provenance of `$2DA0` (as of that handoff). | Same item as sim-port.md:243. |
-| `HANDOFF-2026-11-10.md:75` | Cause of the 68000 blink period. | Same item as screens.md:197. |
+| `HANDOFF-2026-11-10.md:75` | Cause of the 68000 blink period. | Same item as screens.md:200. |
 | `HANDOFF-2026-11-14-error-picture.md:56` | What the original does with a damaged save record. | Emulator run with a bad save. |
 | `HANDOFF-2026-11-14-key-cell-batch.md:19` | Bit 7 of the key byte is the release flag. | The IRQ decode is `not.b` / `ror.b #1` at `$2BC2` into `$161A0` (STATIC), which fits; the meaning of the serial bit is hardware convention. |
 | `HANDOFF-2026-11-14-key-cell-batch.md:92` | Keyboard auto-repeat while a key is held. | Hardware behaviour; needs a run. |
 | `HANDOFF-2026-11-14-load-return.md:61` | What the original does with a damaged save record. | Emulator run with a bad save. |
-| `formats/audio-verification.md:79` | What other hardware, memory maps and the unpatched floppy boot hold at the address in question and so play. | Runs on those configurations. |
-| `formats/audio-verification.md:108` | The tick-boundary effect also explains the unexamined dips. | Analysis of further captured audio (stream R6). |
+| `formats/audio-verification.md:112` | What other hardware, memory maps and the unpatched floppy boot hold at the address in question and so play. | Runs on those configurations. |
+| `formats/audio-verification.md:152` | The tick-boundary effect also explains the unexamined dips. | Analysis of further captured audio (stream R6). |
 | `formats/building.md:307` | The captured message-line timer belongs to the site prompt (no later `$551A` call; line text not read). | Read the message line in that capture, or watch `$551A`. |
 | `formats/building.md:374` | The disk menu's own draws go to the disk bitmap and not to the pre-menu one. | Read from the disassembly already; the front/back meaning of `$4E08` needs the capture the note names. |
 | `formats/building.md:392` | The command-button column is untouched by the passes. | `$16012` never writes x 272..319 (map-rendering.md section 9), but the x = 255 sprite quirk (7.3) can draw up to x 286; the capture the note names is still needed. |
-| `formats/capture-harness.md:223` | Observers and options of the capture harness that never fired. | Harness runs that reach those states. |
+| `formats/capture-harness.md:224` | Observers and options of the capture harness that never fired. | Harness runs that reach those states. |
 | `formats/enemies.md:163` | The two `bclr` writes of a zero flag pointer are no-ops. | Address 0 is chip RAM and `$FC4B0A` is ROM (recalled hardware); whether the bit at 0 is already clear needs a runtime read. |
-| `formats/enemies.md:266` | Original post-load fidelity of Disk.4 hydration. | Load a save in the original and compare passes. |
+| `formats/enemies.md:268` | Original post-load fidelity of Disk.4 hydration. | Load a save in the original and compare passes. |
 | `formats/game-proper.md:50` | RAM equals the program image for `$156AA` at first boot. | Static writers are listed; the first-boot RAM value needs a dump. |
 | `formats/game-proper.md:125` | First-frame alignment and runtime parity of the traced loop order. | Frame capture. |
 | `formats/game-proper.md:299` | Original runtime fidelity of the restore preparation. | Load in the original and compare. |
@@ -79,10 +79,10 @@ streams since). A line is counted once; a line with two matched words counts as 
 | `formats/remake-save.md:316` | The v2..v10 descriptor-parity migration value matches the original. | Static part settled (menu-state value 0, HANDOFF-2026-11-13-weekly-transition 5); not verified by a run. |
 | `formats/screens.md:127` | Trade screen refusals, flow and quirk (read from code, not run). | Emulator run of the trade screen. |
 | `formats/screens.md:158` | A playable colony reaches the power state that refuses F1. | Played run. |
-| `formats/screens.md:197` | Chip-RAM / DMA contention causes the 68000 blink period. | Cycle-level measurement. |
-| `formats/sfx.md:93` | Effect DMA keeps running after expiry under music. | Audio or Paula register capture. |
-| `formats/sfx.md:94` | How module voices resume after sound off / on. | Audio or Paula register capture. |
-| `formats/sfx.md:189` | Audible waveform, filter and loudness parity. | Audio capture. |
+| `formats/screens.md:200` | Chip-RAM / DMA contention causes the 68000 blink period. | Cycle-level measurement. |
+| `formats/sfx.md:93` | Effect DMA keeps running after expiry under music. | Settled 2026-12-22: VERIFIED in Copperline (`audio-verification.md`, "Third pass"). |
+| `formats/sfx.md:94` | How module voices resume after sound off / on. | Settled 2026-12-22: VERIFIED in Copperline (`audio-verification.md`, "Third pass"). |
+| `formats/sfx.md:190` | Audible waveform, filter and loudness parity. | Waveform and relative loudness settled 2026-12-22 (Copperline, `audio-verification.md`, "Third pass"); the A1200's output filter is still open. |
 | `formats/sim-port.md:243` | Runtime use of the seed initialiser `$2DA0`. | No static caller found; an indirect or external start-up path needs a watchpoint run. |
 | `formats/text.md:59` | First-frame latency of the pointer routine; register-indirect writes. | Capture; a computed-address writer is not excluded by the scan. |
 | `formats/text.md:80` | Horizontal pointer origin and the inferred pointer positions. | Capture that reads the pointer position. |
@@ -105,11 +105,11 @@ streams since). A line is counted once; a line with two matched words counts as 
 | `formats/music.md:16` | Sound-effect channel arbitration. | The line records that sfx.md replaced the hypothesis. |
 | `formats/music.md:18` | Track roles guessed from the title fields. | The same paragraph traces the use: track 3 is the boot / credit-roll module and the in-game list offers all four equally. The title wording itself decides no behaviour. |
 | `formats/original-rng-callers.md:272` | Earlier reading that assumed event 1. | Resolved 2026-11-13 in the same bullet (boot caller). |
-| `formats/sfx.md:118` | "Gun turret" naming of the id 2 caller. | building.md (observed laser turret, tile `$1F`) and the 2026-11-28 turret trace (`$11D34`-`$11E46`). |
-| `formats/sfx.md:121` | "Missile launch" naming of the id 3 caller. | ship-control.md 5c/5d: `$49E8` creates the missile record (`$4A36`, `$382A`, row `$4BB6`). |
-| `formats/ship-control.md:111` | Confidence limits about freed-record bytes. | The line itself cites the 2026-11-10 verification (enemies.md 3d/3e). |
-| `formats/ship-control.md:124` | Missile start direction 0 used as a hypothesis. | The line records the trace to 8. |
-| `formats/ship-control.md:167` | Sprite entry origin and frames-per-pass rate unverified. | Origin (left edge, bottom row): map-rendering.md 7.3. Rate: map-rendering.md "Main-loop timing": 4 or 5 VBL per pass observed in Copperline 1.0.1 (A1200, 68020) only; other machines are not measured. |
+| `formats/sfx.md:119` | "Gun turret" naming of the id 2 caller. | building.md (observed laser turret, tile `$1F`) and the 2026-11-28 turret trace (`$11D34`-`$11E46`). |
+| `formats/sfx.md:122` | "Missile launch" naming of the id 3 caller. | ship-control.md 5c/5d: `$49E8` creates the missile record (`$4A36`, `$382A`, row `$4BB6`). |
+| `formats/ship-control.md:121` | Confidence limits about freed-record bytes. | The line itself cites the 2026-11-10 verification (enemies.md 3d/3e). |
+| `formats/ship-control.md:134` | Missile start direction 0 used as a hypothesis. | The line records the trace to 8. |
+| `formats/ship-control.md:177` | Sprite entry origin and frames-per-pass rate unverified. | Origin (left edge, bottom row): map-rendering.md 7.3. Rate: map-rendering.md "Main-loop timing": 4 or 5 VBL per pass observed in Copperline 1.0.1 (A1200, 68020) only; other machines are not measured. |
 | `formats/sim-port.md:45` | Crime formula was H. | The row records it as read from code. |
 | `formats/sim-port.md:116` | The warning-light blink is 25 Hz (one pass per PAL frame). | Contradicted for the observed setup (line 117 reworded 2026-11-28 with the derived 6.2 / 5.0 Hz figures, label kept). The half-pass-rate toggle is traced. map-rendering.md "Main-loop timing": 4 or 5 VBL per pass observed in Copperline 1.0.1 (A1200, 68020) only; other machines are not measured. |
 | `formats/sim-port.md:283` | Same-cell draw order and artwork parity untraced. | Draw order: map-rendering.md 7.2b / 7.4 (wording corrected 2026-11-28). Artwork parity stays a capture item (map-rendering.md:165). |
@@ -118,8 +118,8 @@ streams since). A line is counted once; a line with two matched words counts as 
 ## Class N
 
 - **Legend / definition of the tag.** `EVIDENCE.md:24`, `formats/building-screens.md:8`, `formats/enemies.md:3,37`, `formats/game-proper.md:5`, `formats/game-state.md:9`, `formats/game-text.md:3`, `formats/map-rendering.md:5`, `formats/screens.md:8,164`, `formats/sfx.md:3,62`, `formats/ship-control.md:3`, `formats/sim-port.md:9`, `formats/units.md:5`, `HANDOFF-2026-11-10.md:47`
-- **Heading or status qualifier; no separate claim on this line.** `formats/enemies.md:255`, `formats/game-state.md:305,332`, `formats/graphics-and-music-blocks.md:129`, `formats/map-rendering.md:159`, `formats/music.md:24`, `formats/screens.md:201`, `formats/ship-control.md:160`, `HANDOFF-2026-11-13-eclipse-swap.md:50`, `HANDOFF-2026-11-13-weekly-transition.md:79`, `HANDOFF-2026-11-13-save-audit.md:98`, `REVIEW-PLAN.md:17`
-- **Statement about the remake (design, migration, test), not about the original.** `ARCHITECTURE.md:72,90`, `formats/enemies.md:247`, `formats/game-proper.md:274`, `formats/graphics-and-music-blocks.md:147`, `formats/runtime-checkpoints.md:127`, `formats/screens.md:192`, `formats/remake-save.md:18,41,54,67,227,265,277,289,290,291,293,307,310,314,318,320,325,334,337,351,363`, `formats/units.md:122`, `HANDOFF-2026-11-13-eclipse-parity.md:33,37,47,125,129,142,144,149,154`, `HANDOFF-2026-11-13-pass-message-timer.md:59`, `HANDOFF-2026-11-13-post-wait-message.md:61`, `HANDOFF-2026-11-13-restart-exit.md:45`, `HANDOFF-2026-11-13-save-audit.md:39,83`, `HANDOFF-2026-11-14-scenario-list-open.md:43`
+- **Heading or status qualifier; no separate claim on this line.** `formats/enemies.md:257`, `formats/game-state.md:305,332`, `formats/graphics-and-music-blocks.md:129`, `formats/map-rendering.md:159`, `formats/music.md:24`, `formats/screens.md:204`, `formats/ship-control.md:170`, `HANDOFF-2026-11-13-eclipse-swap.md:50`, `HANDOFF-2026-11-13-weekly-transition.md:79`, `HANDOFF-2026-11-13-save-audit.md:98`, `REVIEW-PLAN.md:17`
+- **Statement about the remake (design, migration, test), not about the original.** `ARCHITECTURE.md:72,90`, `formats/enemies.md:247`, `formats/game-proper.md:274`, `formats/graphics-and-music-blocks.md:147`, `formats/runtime-checkpoints.md:127`, `formats/screens.md:195`, `formats/remake-save.md:18,41,54,67,227,265,277,289,290,291,293,307,310,314,318,320,325,334,337,351,363`, `formats/units.md:122`, `HANDOFF-2026-11-13-eclipse-parity.md:33,37,47,125,129,142,144,149,154`, `HANDOFF-2026-11-13-pass-message-timer.md:59`, `HANDOFF-2026-11-13-post-wait-message.md:61`, `HANDOFF-2026-11-13-restart-exit.md:45`, `HANDOFF-2026-11-13-save-audit.md:39,83`, `HANDOFF-2026-11-14-scenario-list-open.md:43`
 - **Stated precondition of a derivation.** `formats/game-state.md:335`, `formats/map-rendering.md:71`, `formats/original-rng-callers.md:157`
 
 ## Settled by static trace in this audit
@@ -158,12 +158,12 @@ Class B (needs a capture or other hardware/memory maps):
 
 | Location | Claim | Why B |
 |---|---|---|
-| `formats/audio-verification.md:105` | `$CCCC` at `$12` is WHDLoad's fill pattern | needs a memory map of that setup |
-| `formats/audio-verification.md:109` | what other setups hold at `$12` and so play | needs a capture on other setups or hardware |
-| `formats/audio-verification.md:149` | the 0.7 ms sub-frame write offsets also explain the unexamined correlation dips | needs per-window 10 ms analysis |
-| `formats/music.md:43` | arpeggio output on other setups | same as `audio-verification.md:109` |
+| `formats/audio-verification.md:108` | `$CCCC` at `$12` is WHDLoad's fill pattern | needs a memory map of that setup |
+| `formats/audio-verification.md:112` | what other setups hold at `$12` and so play | needs a capture on other setups or hardware |
+| `formats/audio-verification.md:152` | the 0.7 ms sub-frame write offsets also explain the unexamined correlation dips | needs per-window 10 ms analysis |
+| `formats/music.md:43` | arpeggio output on other setups | same as `audio-verification.md:112` |
 | `formats/game-text.md:91` | log-full dialog: dialog order when several wait; timers frozen during it; the bit-5 report-screen path `$2E48` | needs a capture of a full log (the static trace leaves the order and timer behaviour open) |
-| `formats/game-text.md:135` | see the row above (same dialog; second mention) | as above |
+| `formats/game-text.md:136` | see the row above (same dialog; second mention) | as above |
 
 Class N (not an open claim about the original):
 
@@ -176,8 +176,11 @@ audit and do not include the rows added since).
 
 | Location | Claim | Class | Why |
 |---|---|---|---|
-| `formats/capture-harness.md:438` | A natural colony reaches the same states as the staged ones (the staged records follow the static creation traces). | B | needs captures of the running original reached by natural play |
-| `formats/game-text.md:106` | Title and question of the Earth dialogs are drawn in colour 1. | B | static trace only; needs a screenshot of the dialog on the running original |
+| `formats/capture-harness.md:444` | A natural colony reaches the same states as the staged ones (the staged records follow the static creation traces). | B | needs captures of the running original reached by natural play |
+| `formats/audio-verification.md:312` | A 7 MHz 68000 loses practically no notes to the short DMA gap (calculated from instruction timing). | B | needs a capture on a 68000 machine or profile |
+
+Settled the same day and no longer extracted: the colour of the Earth dialogs' title and question (`game-text.md`, "Earth dialogs";
+compared with the running original, capture-harness.md section 11).
 
 ## Findings that need an owner (not changed here)
 

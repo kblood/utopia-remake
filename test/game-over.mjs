@@ -137,7 +137,13 @@ const snapshot = (g) => ({ date: g.map.world.state.dateText(), vbls: g.map.loop.
 
   scenarioIcon(g);
   check("game over: the scenario icon still opens the scenario list", g.stage === "scenario" && g.diskMenu?.listKind === "scenario");
+  // OBSERVED (capture-harness.md section 12): neither the reset nor the scenario loader touches the wave cursor `$12A94` or the F3
+  // report's tax copy `$144FC`, so the next game starts with the ended game's. Every game after a first one builds its scene here.
+  map.sim.aliens.restoreSpawner(7, 0x14);
+  map.world.state.setLong(0x144fc, 23);
   press(g, 1);
+  const next = g.heldScene.map;
+  check("restart: the wave cursor and the shown tax are the ended game's, the wave group starts at 0", next.sim.aliens.spawner.cursor === 0x14 && next.sim.aliens.spawner.groupIndex === 0 && next.world.state.long(0x144fc) === 23, `cursor ${next.sim.aliens.spawner.cursor} tax ${next.world.state.long(0x144fc)}`);
   // Original `$88F0`: the scenario is built (`$866E`/`$875C` clear bit 3) and "Scenario loaded. Select 'EXIT' to play." ($8B) is printed,
   // then the disk-menu loop `$7EF6` continues. Only the exit leaves it, so the picked scene waits behind the disk menu.
   check("game over: a picked scenario keeps the list open with $8B on its prompt line, held (old game-over map still shown until EXIT)", g.stage === "scenario" && g.heldScene?.index === 1 && g.map === map && g.map.sim.gameOver === true && g.diskMenu.promptCodes?.join() === g.strings.get(139).join());

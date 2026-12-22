@@ -120,7 +120,9 @@ original (paused with an active meteor) is not reproduced.
   dismiss. No run from before this round's changes exists to compare with.
 - The soak was not run in this round.
 - The comparator replays typed text some frames early, so two market pictures of `121906-trade2` still differ (section 10).
-- The overview, council, offer and log-full windows are not replayed against the original; only scenarios 0, 1 and 6 were captured.
+- All ten scenarios were compared to the fall of an idle colony, and the overview, council, offer and log-full windows too
+  (capture-harness.md section 11). The disk menu, game over and restart, a load of an original save, announcements 0, 2 and 3 and the last
+  building windows: section 12. Not covered: a colony that survives, ships and tanks against a natural wave.
 - From static reading only: after a five-digit grant the original may leave part of a typed digit under the new total (not implemented).
 
 ## Handoff

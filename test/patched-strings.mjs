@@ -37,7 +37,7 @@ LANGUAGES.forEach((language, l) => {
     return { offset: strings.data[at], text: Array.from(strings.data.subarray(at + 1, end)) };
   };
   // German $51 has no offset byte (checked below); all others have their filler exactly at the offset.
-  const sites = [0x51, 0x99, 0x9a, 0x10b, 0x154, 0x155, 0x15e, 0x161, 0x162, 0x163, 0x164, 0xe1, 0xe2, 0xe5, 0xe6, 0xe8].filter((i) => !(l === 2 && i === 0x51));
+  const sites = [0x51, 0x71, 0x72, 0x99, 0x9a, 0x10b, 0x154, 0x155, 0x15e, 0x161, 0x162, 0x163, 0x164, 0xe1, 0xe2, 0xe5, 0xe6, 0xe8].filter((i) => !(l === 2 && i === 0x51));
   const wrong = sites.filter((index) => {
     const { offset, text } = raw(index);
     const patched = strings.patched(index, [MARK]);
@@ -76,10 +76,7 @@ LANGUAGES.forEach((language, l) => {
       return screen;
     };
     const screen = drawn(12, 3456);
-    // The title rows: outside the frame's own pixels (left column x 44, right column x 275, top row y 24).
-    const rows = painted(screen, COLOR.text, y, y + 6, 45, 275);
-    const top = y === 17 ? painted(screen, COLOR.text, 17, 24) : rows;
-    const start = y === 17 ? top : rows;
+    const start = painted(screen, COLOR.text, y, y + 6);
     check(`${language} ${what}: the title starts at (${x},${y})`, start.n > 0 && start.left >= x && start.left <= x + 3 && start.top >= y && start.top <= y + 1, `(${start.left},${start.top})`);
     check(`${language} ${what}: no highlight colour above the buttons`, painted(screen, COLOR.highlight, 0, 140).n === 0);
     const other = drawn(34, 7891);

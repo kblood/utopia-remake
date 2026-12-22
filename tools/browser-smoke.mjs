@@ -670,7 +670,10 @@ async function main() {
         await press(0, 0, { hold: 150 });
         await sleep(900);
         const after = await frame();
-        if (diffCount(before, after) > 200) return probes;
+        // The manual question also changes when clicked (it fades), but it is mostly black; the disk picture fills the frame.
+        let lit = 0;
+        for (let i = 0; i < after.length; i += 4) if (after[i] + after[i + 1] + after[i + 2] > 0) lit++;
+        if (diffCount(before, after) > 200 && lit > after.length / 8) return probes;
       }
       await sleep(250);
     }

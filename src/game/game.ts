@@ -28,7 +28,7 @@ import { inspectDisk4Slot, prepareDisk4HeadlessEnemies, type Disk4HeadlessEnemyL
 import { applyDisk4LoadReset, applyDisk4ScenarioPointer, type Disk4ResetError } from "./disk4-reset.js";
 import type { SceneRestoreError } from "./disk4-scene.js";
 import { MapScene, type MapSceneOptions } from "./map.js";
-import { DISK_BUTTON, DiskMenuScene, EFFECTS_STRING, LOAD_OPEN_STRING, NO_GAME_TO_SAVE_STRING, SAVE_DONE_STRING, SAVE_NAME_CLICK_STRING, SAVE_NAME_EDIT_STRING, SAVE_NAME_STRING, SAVE_OPEN_STRING, SCENARIO_LOADED_STRING, SCENARIO_WAIT_STRING, TUTORIAL_LOADED_FRAMES, TUTORIAL_LOADING_FRAMES, TUTORIAL_LOADING_STRING } from "./disk-menu.js";
+import { DISK_BUTTON, DiskMenuScene, EFFECTS_STRING, LOAD_OPEN_STRING, NO_GAME_TO_SAVE_STRING, SAVE_DONE_STRING, SAVE_NAME_CLICK_STRING, SAVE_NAME_EDIT_STRING, SAVE_NAME_STRING, SAVE_OPEN_STRING, SCENARIO_LOADED_STRING, TUTORIAL_LOADED_FRAMES, TUTORIAL_LOADING_FRAMES, TUTORIAL_LOADING_STRING } from "./disk-menu.js";
 import { MenuScene } from "./menu.js";
 import { NAME_PROMPT_COLUMNS, SaveNameEntry, wrapWords } from "./save-name.js";
 import { toggleMusic } from "./music-select.js";
@@ -268,12 +268,6 @@ export class Game {
    * Cleared when the picture is rebuilt (`openDiskMenu`). Null when no such page is open.
    */
   private pageReturn: { readonly list: boolean; readonly prompt: number; readonly heldPrompt: number } | null = null;
-  /**
-   * Icon 2's wait (`$855A` -> `$2E48`, awaitScenarioPress): set once the icon's release has printed `$13B`, until a fresh left press opens
-   * the scenario list. `wasDown` is the button at the previous frame, so the wait's press is an edge, as `$2E48` tests it. While set the
-   * disk menu takes no icon, row or right-button input (`$2E48` reads only the left button). Null otherwise.
-   */
-  private scenarioWait: { wasDown: boolean } | null = null;
   /** Updates left of the tutorial's loading prompts (`$191`, then `$8B`); 0 = none. The menu reads no input meanwhile, as in `$80C8`. */
   private tutorialLoad = 0;
   private selectedLanguage: Language = 0;
@@ -304,9 +298,9 @@ export class Game {
     return this.bootPointerFrame;
   }
 
-  /** `$2FBA`: the cell-hover cursor is only used on the active map, never over another scene or a dialog. */
-  get pointerUsesCellHover(): boolean {
-    return this.stage === "map" && this.map?.pointerUsesCellHover === true;
+  /** `$2FE8`-`$2FFC`: on the active map (never under a window or a dialog) no pointer is drawn while it is over a map cell. */
+  get pointerOverCell(): boolean {
+    return this.stage === "map" && this.map?.pointerHidden === true;
   }
 
   /** Mouse coordinates after the active map mode's original hardware-pointer bounds are applied. */
@@ -375,7 +369,7 @@ export class Game {
   private screenContext(map: MapScene): ScreenContext {
     const record = this.records[this.scenario];
     const sectors = (range: { first: number; last: number }): Uint8Array => this.disk2.subarray(range.first * 512, (range.last + 1) * 512);
-    return { disk: this.disk1, world: map.world, sim: map.sim, strings: this.strings!, intelligence: { portraits: sectors(record.intel), text: sectors(record.text[this.selectedLanguage]) }, say: (n) => map.say(n), scroll: map.scrollRef, objects: map.objects ?? undefined, otherUnits: () => map.enemies?.overview() ?? {}, sound: (id) => this.sfx?.play(id), pressLatch: () => map.pressLatch };
+    return { disk: this.disk1, world: map.world, sim: map.sim, strings: this.strings!, intelligence: { portraits: sectors(record.intel), text: sectors(record.text[this.selectedLanguage]) }, say: (n) => map.say(n), scroll: map.scrollRef, objects: map.objects ?? undefined, otherUnits: () => map.enemies?.overview() ?? {}, sound: (id) => this.sfx?.play(id), pressLatch: () => map.pressLatch, disarmMarker: () => map.disarmMarker() };
   }
 
   // A click on a map cell in select mode ($7140): a building window, or an immediate effect.
@@ -441,25 +435,29 @@ export class Game {
    * or game-over tail). Loads keep their saved values and do not come here. In the first game of a session there is nothing to carry.
    * - The random seed `$2EA0`: only `$2DCC` writes it (`$2DA0`, its only initialiser, has no caller in the image; sim-port.md).
    * - The hardware approximation (TOD and beam position, sim-hardware.ts): continuous hardware in the original.
-   * - The spawner's queue cursor `$12A94`: only `$1190C` writes it.
+   * - The spawner's queue cursor `$12A94`: only `$1190C` writes it. No load replaces it in the original (it lies below the `$13034`
+   *   block), so it comes from the running session, not from a held load.
    * - The weapon bytes `$145A3`-`$145A9`: written by the tech step (`$ABE2`, `$ABFC`) and by a load, not by the reset `$866E`. So a
    *   new game keeps the last game's weapon damage until its own first tech step: an original quirk, kept.
+   * - The F3 report's tax copy `$144FC`: a new game shows the last game's until its first month ends (`$A058`).
    * The old map is still the current map while the menu is open, so its state is the one carried. A held load has already
-   * replaced the weapon bytes. A generator injected through `freshStartInputs` is an explicit harness input and stays as injected.
+   * replaced the weapon bytes and the tax copy. A generator injected through `freshStartInputs` is an explicit harness input and
+   * stays as injected.
    */
   private carrySessionCells(scene: MapScene): void {
     const ended = this.map?.sim ?? null;
     const memory = this.heldScene?.map.sim ?? ended;
     if (memory !== null) {
       for (let a = 0x145a3; a <= 0x145a9; a++) scene.sim.state.setByte(a, memory.state.byte(a));
+      scene.sim.state.setLong(A.shownTax, memory.state.long(A.shownTax));
     }
+    scene.sim.carryWaveCursor(ended);
     if (ended !== null) {
       const injected = this.freshStartInputs.simulation;
       const rng = injected?.rng === undefined ? ended.rngState : null; // null: a custom generator cannot be carried
       if (rng !== null) scene.sim.restoreRngState(rng);
       const hardware = injected?.hardware === undefined ? ended.hardwareState : null;
       if (hardware !== null) scene.sim.restoreHardwareState(hardware);
-      scene.sim.aliens.restoreSpawner(scene.sim.aliens.spawner.groupIndex, ended.aliens.spawner.cursor);
     }
   }
 
@@ -550,9 +548,9 @@ export class Game {
     held.map.leaveDiskMenu(); // `$802C`: the exit of the disk menu; a scenario or tutorial reset has `$144BB` 0 (`$866E`, nothing), while a native load or a Disk.4 continuation keeps its saved count (the `$875C` reset model does not touch it)
     // The scenario pick (`$88F0`) and the load (`$8828`) return into the same loop and leave through the same `$802C` `rts`, so the
     // first map pass after EXIT is the same for both. A scenario is armed when it is built (`freshScenario`); a restored load is not,
-    // because a save stores no pending pass. Arm the held load here so its EXIT runs that pass too (static trace, game-proper.md).
-    // A Disk.4 continuation keeps its own state: its disk-menu exit has not been traced.
-    if (held.disk4 === null) held.map.loop.resumeWithImmediatePass();
+    // because a save stores no pending pass. Arm the held load here so its EXIT runs that pass too (static trace, game-proper.md; a load
+    // of a save disk OBSERVED, capture-harness.md section 12, so a Disk.4 continuation is armed as well).
+    held.map.loop.resumeWithImmediatePass();
     this.enterScene(held.index, held.map, held.disk4);
   }
 
@@ -605,10 +603,6 @@ export class Game {
   }
 
   private handleDiskMenu(input: Input): void {
-    if (this.scenarioWait !== null) {
-      this.waitForScenarioPress(input);
-      return;
-    }
     if (this.tutorialLoad > 0) {
       this.tutorialLoad--;
       if (this.tutorialLoad === TUTORIAL_LOADED_FRAMES) this.diskMenu!.printPrompt(SCENARIO_LOADED_STRING); // `$810A`
@@ -668,8 +662,8 @@ export class Game {
         }
         break;
       }
-      case DISK_BUTTON.scenario: // `$8632` -> `$855A`: prints `$13B` and waits for a press (awaitScenarioPress)
-        this.awaitScenarioPress();
+      case DISK_BUTTON.scenario: // `$8632`: the slave's own disk check replaces `$855A` (no `$13B` prompt, no wait), so the list opens on the release
+        this.openScenarioList();
         break;
       case DISK_BUTTON.format: // `$8314`: every exit path calls `$82B8` (closes the list, erases the prompt) before `bra $7EF6`; the floppy format is not modelled
         this.heldPrompt = 0;
@@ -743,39 +737,14 @@ export class Game {
   }
 
   /**
-   * Icon 2's `$855A` wait (`$2E48`): prints `$13B` ("Insert scenario disk in internal drive and click mouse button..") on the disk
-   * menu's prompt line and waits for a fresh left press. The icon acted on its release, so that click is spent and cannot select a row.
-   * Only the press opens the list; the remake's list setup has no measured duration, so this wait is an update approximation (see
-   * notes/formats/game-proper.md, "Opening click and the held press").
-   */
-  private awaitScenarioPress(): void {
-    this.diskMenu!.printPrompt(SCENARIO_WAIT_STRING);
-    this.scenarioWait = { wasDown: false };
-  }
-
-  /**
-   * One frame of the wait. The frame with the button newly down opens the scenario list with that press pending (`openScenarioList(true)`).
-   * The page's first update is the first list poll (`$50B2`): a press still held there arms the row under the pointer, and a press
-   * released before it picks nothing. The result lines still count down; the right button is not read (`$2E48`).
-   */
-  private waitForScenarioPress(input: Input): void {
-    const wait = this.scenarioWait!;
-    const pressed = input.leftButton && !wait.wasDown;
-    wait.wasDown = input.leftButton;
-    this.diskMenu!.tickInfo();
-    if (!pressed) return;
-    this.scenarioWait = null;
-    this.openScenarioList(true);
-  }
-
-  /**
    * Opens the scenario list on the disk picture (`$865A`, mode 3): `$13D` on the list prompt, the ten record names as rows, and icon 5
-   * (EXIT, `$802C`) for leaving. `pressPending`: icon 2's wait opened it, so a button still down at the list's first update is a press
-   * (`$50B2`'s first poll); the remake submenu's NEW SCENARIO entry passes false (its press chose the entry). The disk scene must exist.
+   * (EXIT, `$802C`) for leaving. Disk.1's own code asks for the disk first (`$855A`: `$13B`, `$2E48`), but the WHDLoad 1.2 slave overwrites
+   * that call at `$8632` (and the ones at `$8314`, `$857E`, `$85FE`) with a jump to its own check, which asks nothing
+   * (OBSERVED in the running original, capture-harness.md section 12). The disk scene must exist.
    */
-  private openScenarioList(pressPending: boolean): void {
-    this.heldPrompt = 0; // `$84F4` erases the prompt on the way in (`$855A`); the list's own prompt replaces it
-    this.diskMenu!.openScenarioList(this.records.map((r) => r.labelCodes), pressPending);
+  private openScenarioList(): void {
+    this.heldPrompt = 0; // the list's own prompt replaces it
+    this.diskMenu!.openScenarioList(this.records.map((r) => r.labelCodes));
     this.syncDiskStage();
   }
 
@@ -800,7 +769,7 @@ export class Game {
     if (back !== null) this.heldPrompt = back.heldPrompt;
     this.openDiskMenu();
     if (back?.list) {
-      this.diskMenu!.openScenarioList(this.records.map((r) => r.labelCodes), false);
+      this.diskMenu!.openScenarioList(this.records.map((r) => r.labelCodes));
       this.syncDiskStage();
     }
     // The prompt the picture or list showed when the page opened, or the save's `$141` after a save (`returnFromSave`): an erased
@@ -812,7 +781,6 @@ export class Game {
   private openDiskMenu(): void {
     this.stage = "disk";
     this.menu = null;
-    this.scenarioWait = null;
     this.tutorialLoad = 0;
     this.pageReturn = null;
     this.diskMenu = new DiskMenuScene(this.disk1, this.strings!, { onButtonPress: () => this.sfx?.play(SFX.CLICK) });
@@ -926,6 +894,7 @@ export class Game {
     // The Disk.4 record holds no descriptor table, so the activation keeps the exchange parity of the session it replaces (boot state
     // 0 in a fresh launch). Whether that matches the original's table when the Disk.4 record was written is NOT verified.
     scene.value.sim.carryTableState(this.map?.sim ?? null);
+    scene.value.sim.carryWaveCursor(this.map?.sim ?? null);
 
     // Commit: nothing below can fail. The boot session holds the scene until its exit (acceptScene); the session is visible only once entered.
     const session: Disk4Session = {
@@ -1250,6 +1219,8 @@ export class Game {
           this.windowFromKey = false;
         } else {
           this.window!.draw(map.screen);
+          // `$5130`: a number entry switches the pointer off until the window sets `$156A8` bit 2 again.
+          if (this.window!.pointerHidden) this.pointerVisible = false;
         }
         break;
       }
@@ -1300,7 +1271,7 @@ export class Game {
         } else if (choice === 1) this.openMenu("load", LOAD_TITLE, this.slotLabels());
         else if (choice === 2) { // the remake submenu's entry: the disk picture with the list open, no icon wait, nothing pending
           this.openDiskMenu();
-          this.openScenarioList(false);
+          this.openScenarioList();
         }
         else if (choice === 3) this.openDisk4SlotMenu();
         else this.openDiskMenu(); // BACK TO DISK MENU or the right button
@@ -1431,7 +1402,7 @@ export class Game {
     }
     if (offers && map.sim.pending) {
       this.frozen = map.screen.pixels.slice(); // the frame the dialog covers (restored when it closes, case "offer")
-      this.offer = new OfferScene(this.disk1, this.strings!, map.sim.pending.offer);
+      this.offer = new OfferScene(this.disk1, this.strings!, map.sim.pending.offer, () => this.sfx?.play(SFX.CLICK));
       this.stage = "offer";
       return true;
     }

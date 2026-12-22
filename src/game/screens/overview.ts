@@ -10,10 +10,11 @@ import { decodePicture, type SectorRange } from "../../data/picture.js";
 import { MAP_HEIGHT, MAP_WIDTH } from "../../data/scenario.js";
 import { Screen, SCREEN_WIDTH, type Rgb } from "../../gfx/screen.js";
 import type { Input } from "../intro.js";
-import { GameImage } from "./image.js";
+import type { GameImage } from "./image.js";
 import { placeNextMarker } from "./markers.js";
 import { fillRect, restoreMainBackground } from "./planar.js";
 import { MousePoll } from "./mouse-poll.js";
+import { Ui } from "./ui.js";
 import type { Cell, OverviewUnits, ScreenContext, ScreenScene } from "./types.js";
 
 // Events one frame can carry: a left press, then a right re-press (and a release before them). Same bound as the windows.
@@ -33,6 +34,10 @@ export const OVERVIEW = {
 const BUTTON_RECTS = 0xff5c; // 8 x {x0, x1, y0, y1}, ended by $FFFF
 const LEGEND = 0xff9e; // 7 modes x 6 string indices ($FFFE = blank)
 const LEGEND_SLOTS = 0xfff2; // 6 label records {index, x, y}
+// $F560 wipes both legend panels with the window texture ($51E6, six rows per strip) before it writes: three strips of 17 bytes
+// each, then ($55CA with index $FFFE) 16 bytes at every label position. The rows between the strips keep the picture.
+const LEGEND_STRIPS = { x: [0x10, 0xb0], y: [0xa8, 0xb0, 0xb8], widthBytes: 17 } as const;
+const LEGEND_BLANK_BYTES = 16;
 const PIN_GLYPHS = 0x10a88; // 8 pin images, 8 x 8 pixels, 5 planes x 8 rows
 const VIEW_BOX = 0x105c4; // 16 x 16 frame, 5 planes x 16 rows x 4 bytes (plane 0 doubles as the mask)
 const CIRCLES = [
@@ -296,6 +301,7 @@ interface Pin {
 
 export class OverviewScreen implements ScreenScene {
   private readonly image: GameImage;
+  private readonly ui: Ui;
   private readonly assets: OverviewAssets;
   private readonly mouse = new MousePoll(); // the `$50B2` state of the loop (mouse-poll.ts)
   private mouseStarted = false;
@@ -314,7 +320,8 @@ export class OverviewScreen implements ScreenScene {
   scrollY = 0;
 
   constructor(private readonly ctx: ScreenContext) {
-    this.image = new GameImage(ctx.disk);
+    this.ui = new Ui(ctx.disk, ctx.strings);
+    this.image = this.ui.image;
     this.assets = loadAssets(ctx.disk);
     for (let a = BUTTON_RECTS; this.image.signedWord(a) !== -1; a += 8) {
       this.rects.push({ x0: this.image.word(a), x1: this.image.word(a + 2), y0: this.image.word(a + 4), y1: this.image.word(a + 6) });
@@ -401,7 +408,6 @@ export class OverviewScreen implements ScreenScene {
   // expected passes after a uniformly placed event). Tests: test/overview.mjs, "blink cadence".
   update(input: Input): "running" | "close" {
     if (this.done) return "close";
-    if (input.keys) input.keys.length = 0;
     if (!this.mouseStarted) {
       this.mouse.start(input.leftButton, input.rightButton);
       this.mouseStarted = true;
@@ -452,6 +458,7 @@ export class OverviewScreen implements ScreenScene {
       // $F3B2: the clicked preview cell gets (or loses) a marker pin through $311E, no message shown.
       const cx = this.scrollX + ((px - PREVIEW_HIT.x0) >> 3);
       const cy = this.scrollY + ((py - PREVIEW_HIT.y0) >> 3);
+      this.ctx.disarmMarker?.();
       if (this.ctx.objects) placeNextMarker(this.ctx.objects, cx, cy);
       this.rebuild();
       return true;
@@ -490,6 +497,11 @@ export class OverviewScreen implements ScreenScene {
 
   // $F560: the six description lines of the layer, drawn in the message panel.
   private drawLegend(screen: Screen): void {
+    for (const x of LEGEND_STRIPS.x) for (const y of LEGEND_STRIPS.y) this.ui.erase(screen, x, y, LEGEND_STRIPS.widthBytes);
+    for (let i = 0; i < 6; i++) {
+      const slot = LEGEND_SLOTS + 6 * i;
+      this.ui.erase(screen, this.image.word(slot + 2), this.image.word(slot + 4), LEGEND_BLANK_BYTES);
+    }
     for (let i = 0; i < 6; i++) {
       const index = this.image.signedWord(LEGEND + 12 * this.mode + 2 * i);
       if (index < 0) continue;

@@ -20,6 +20,12 @@ const MENU_EVENTS_PER_PASS = 4;
 
 export type Mode = "select" | "build" | "demolish";
 
+/**
+ * The branch `$15896`-`$158BA` takes for the last closed-menu poll: `left` (`$158CA`, the left button is held), `release` (`$15A74`),
+ * `right` (`$15F44`, only with the left button up) or `none` (`$50B2` returned -1).
+ */
+export type MapEvent = "none" | "left" | "release" | "right";
+
 // Command buttons in the original's table order ($5E06): index = d2 of the icon dispatch.
 const BUTTONS: { x: number; y: number }[] = [
   { x: 272, y: 63 },
@@ -83,8 +89,9 @@ export class Controls {
   // The lines under the item grid (`$B512`): shown only after a click on an item inside this menu session.
   private detail: MenuDetail | null = null;
   private renderer: BuildMenuRenderer | null = null;
-  private wasDown = false;
-  private wasRight = false;
+  // The map loop's own `$50B2` state (`$1588E`), one call per completed pass.
+  private readonly mapPoll = new MousePoll();
+  private event: MapEvent = "none";
   // `$5DD4`: the command button `$5756` pressed and `$57FA` has not released yet (-1 = none). Buttons act on the release edge
   // of the left button (`$50B2` returns 0 on it, the main loop then runs `$15A74`; the build-menu loop `$B3F2-$B40A`), with this
   // index and not the pointer position at that moment. The pause button keeps its index while paused (`$15A88-$15A90`).
@@ -103,7 +110,7 @@ export class Controls {
   isPaused: () => boolean = () => false;
   onPause: () => void = () => {};
   onScreen: (kind: "trade" | "staff" | "intel" | "overview" | "council") => void = () => {};
-  // Button 3 arms marker mode; the hook gets the next map cell click first and returns true when it used it.
+  // Button 3 arms marker mode; the hook gets the next select-mode cell click and returns true when it used it.
   onMarkerButton: () => void = () => {};
   cellHook: (x: number, y: number) => boolean = () => false;
   // Select mode: a click on a map cell (the building click dispatch, $7140).
@@ -255,33 +262,57 @@ export class Controls {
     return this.mode === "select" ? MODE_ICON.select : MODE_ICON.demolish;
   }
 
+  /** What the last closed-menu `update` polled (see `MapEvent`). */
+  get mapEvent(): MapEvent {
+    return this.event;
+  }
+
   // Returns true when the click was used by the interface (the scroll arrows are handled by the map).
-  // `rightOnArrow`: the right press is on a scroll arrow; `$15F44` scrolls there first and never reaches `$15EF0`.
-  update(input: Input, rightOnArrow = false): boolean {
+  // `rightOnArrow`: the pointer is on a scroll arrow; a right event scrolls there first (`$15F44`) and never reaches `$15EF0`.
+  // `pressLatch`: `$156A9` bit 0, set while a left press that began on a scroll arrow is held.
+  update(input: Input, rightOnArrow = false, pressLatch = false): boolean {
+    this.event = "none";
     if (this.menuOpen) {
       this.pollMenu(input);
       return true;
     }
-    const pressed = input.leftButton && !this.wasDown;
-    const released = !input.leftButton && this.wasDown;
-    const rightPressed = input.rightButton && !this.wasRight;
-    this.wasDown = input.leftButton;
-    this.wasRight = input.rightButton;
+    this.mapPoll.setLatch(pressLatch);
+    if (this.mapPoll.poll(input.leftButton, input.rightButton)) {
+      this.event = this.mapPoll.isLeftHeld ? "left" : this.mapPoll.isRightHeld ? "right" : "release";
+    }
 
-    // `$15F44`: a right click does nothing while paused (`$15F64`); otherwise it leaves build / demolish mode (`$15EF0`).
-    if (rightPressed && this.mode !== "select" && !this.isPaused() && !rightOnArrow) {
+    if (this.event === "right") {
+      // `$158B6` -> `$15F44`, then `$158BA` clears bit 6: a right button still held is a new event on the next pass. A right press
+      // while the left button is held never gets here: `$15896` tests the left bit first.
+      this.mapPoll.clearRight();
+      // A right click does nothing while paused (`$15F64`); otherwise it leaves build / demolish mode (`$15EF0`).
+      if (this.mode === "select" || this.isPaused() || rightOnArrow) return false;
       this.returnToSelectMode();
       return true;
     }
-    if (released) {
+    if (this.event === "release") {
       const had = this.pressedButton >= 0;
       this.release(); // `$15A74`: runs on every release edge wherever the pointer is.
       return had;
     }
     // A stale pause press (`$5DD4` = 9) is dropped once the pause was left by key (`$15C02` -> `$159FC` + `$57FA`).
     if (this.pressedButton === BUTTON.pause && !input.leftButton && !this.isPaused()) this.pressedButton = -1;
-    if (!pressed) return false;
+    if (this.event !== "left") return false;
 
+    // `$158CA`: the cell under the pointer first. While paused (`$158D4`) or with the arrow latch set (`$158DE`) a cell does nothing.
+    // The event is the press, or a right press made while the left button is held, which repeats the action once.
+    const cell = this.pickCell(input.pointerX, input.pointerY);
+    if (cell) {
+      if (this.isPaused() || pressLatch) return true;
+      // `$158F6`: the mode is tested before the marker flag `$144B3`, which only select mode reads (`$15914`).
+      if (this.mode === "build") {
+        if (this.selection) this.builder.place(this.selection, cell.x, cell.y);
+      } else if (this.mode === "demolish") this.builder.demolish(cell.x, cell.y);
+      else if (!this.cellHook(cell.x, cell.y)) this.onSelect(cell.x, cell.y);
+      return true;
+    }
+    // Off the cells the right re-press (`$15940`) and a repeat of a held arrow press (`$15974`) reach no button.
+    if (this.mapPoll.isRightHeld || pressLatch) return false;
     const button = this.buttonAt(input.pointerX, input.pointerY);
     if (button >= 0) {
       if (button === BUTTON.pause && this.isPaused()) {
@@ -295,15 +326,7 @@ export class Controls {
       if (button === BUTTON.pause) this.onPause(); // `$159B8-$159C4`: the pause bit is set on the press
       return true;
     }
-    const cell = this.pickCell(input.pointerX, input.pointerY);
-    if (!cell) return false;
-    // `$158D4`: while paused a click on a map cell does nothing (no marker, selection, placement or demolition).
-    if (this.isPaused()) return true;
-    if (this.cellHook(cell.x, cell.y)) return true;
-    if (this.mode === "build" && this.selection) this.builder.place(this.selection, cell.x, cell.y);
-    else if (this.mode === "demolish") this.builder.demolish(cell.x, cell.y);
-    else if (this.mode === "select") this.onSelect(cell.x, cell.y);
-    return true;
+    return false;
   }
 
   // `$15A74-$15B48` (static trace): runs for the button `$5756` recorded. The pause button stays pressed while paused. `$57FA`
@@ -359,15 +382,14 @@ export class Controls {
   // press at the pointer, which includes a right press made while the left button is held. Left up (`$B3F2`): the release
   // branch, which acts only on a pending command button (`$5DD4` >= 0); a right press alone therefore does nothing.
   // The pass ends when the menu closes: the release that closed it cleared the right bit too (`$50D0`), so a right button
-  // still held is seen as a new press by the map on its next pass (`update`, `wasRight` below).
+  // still held is seen as a new press by the map on its next pass (`mapPoll` below).
   private pollMenu(input: Input): void {
     for (let events = 0; events < MENU_EVENTS_PER_PASS && this.menuOpen; events++) {
       if (!this.menuPoll.poll(input.leftButton, input.rightButton)) break;
       if (this.menuPoll.isLeftHeld) this.menuPress(input.pointerX, input.pointerY);
       else this.menuRelease();
     }
-    this.wasDown = this.menuPoll.isLeftHeld;
-    this.wasRight = this.menuPoll.isRightHeld;
+    this.mapPoll.start(this.menuPoll.isLeftHeld, this.menuPoll.isRightHeld);
   }
 
   // `$B41A-$B43E`: a press on one of the ten command buttons runs `$5756` (flip + id 4) and nothing else; the action waits

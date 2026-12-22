@@ -91,7 +91,16 @@ if (!fs.existsSync(disk1Path)) {
   }
   check("a full panel wipes and marks the fill", wipedAt > 0, wipedAt >= 0 ? `on message ${wipedAt + 1}` : "never wiped");
 
-  // holdLineTick (map.ts modal exit): one update leaves the line timer alone, then ticking resumes; the log's idle timer still runs.
+  // Texts that reach `$5A8C` through a branch or a register: all are log entries, never the message line.
+  const routed = [216, 217, 220, 222, 271, 272, 281, 282, 286, 288, 289, 381, 382, 384, 385, 386];
+  const asLine = routed.filter((index) => {
+    const m = new Messages(disk1, new GameStrings(disk1, 0));
+    m.push(index);
+    return m.inspect().log.length !== 1 || m.lineShowing;
+  });
+  check("event ends, crime reports, pollution steps, tank defection and the meteor warning go to the log", asLine.length === 0, asLine.join());
+
+  // holdLineTick (map.ts pass-time lines): one update leaves the line timer alone, then ticking resumes; the log's idle timer still runs.
   const held = new Messages(disk1, new GameStrings(disk1, 0));
   held.pushText([0x41]);
   held.holdLineTick();

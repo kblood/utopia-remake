@@ -159,11 +159,11 @@ function dismissAnnouncement() {
   stats.announcements++;
 }
 function answerOffer() {
-  const accept = stats.offers % 2 === 0; // alternate ACCEPT and REFUSE (offer.ts BUTTONS)
-  const x = accept ? 111 : 207;
-  upd(at(false, x, 148));
-  upd(at(true, x, 148));
-  upd(at(false, x, 148));
+  const accept = stats.offers % 2 === 0; // alternate accept and refuse (command buttons 8 and 9)
+  const x = accept ? 304 : 280;
+  upd(at(false, x, 147));
+  upd(at(true, x, 147));
+  upd(at(false, x, 147));
   stats.offers++;
 }
 // Any announcement or Earth offer that is up is answered before the next input.

@@ -81,6 +81,7 @@ count from the first pass top of the new run, and `--tape` starts there).
 | `invasion:LABEL` | `LABEL.json` with exactly the `utopia-invasion-capture/1` snapshot keys |
 | `pass:N`, `pass:+N` | run to pass top N |
 | `date:DD/MM/YYYY` | run to the first pass top with that date at `$14594` |
+| `play:N[,EVERY[,ANSWER[,PICTURES]]]` | run N passes and close the dialogs of the daily work (announcement, invention, log full; offers with ANSWER `refuse`, `accept` or `alternate`); a snapshot `pNNNNNN` every EVERY passes, a native picture of the first PICTURES dialogs of each text. Ends at the colony's game over and skips the remaining steps. The tapes are also written during the run, so a long run can be compared while it goes on |
 | `seconds:T`, `after:T` | emulated time (stops mid-pass; the file records `atPassTop: false`) |
 | `pc:ADDR[#N]` | N-th arrival at a hexadecimal address (`--pc-limit` emulated seconds each) |
 | `move:X,Y`, `click[:X,Y]`, `rclick[:X,Y]` | game pointer servo / left / right click (press, run, release, run) |
@@ -88,7 +89,7 @@ count from the first pass top of the new run, and `--tape` starts there).
 | `cell:VX,VY` | servo the pointer to where `$5CDA` picks view cell (VX,VY) |
 | `over:tank\|ship,SLOT` | servo the pointer over that unit's cell (the next cell for a moving unit, then wait for it) |
 | `window:KIND` | fail unless that window is open (needs `--tape`): `tank`, `ship`, `staff`, `f1`..`f6`, `trade`, `market`, `intel`, `overview`, `council`, `announce`, `invention`, `offer`, `logfull`, or `building` for any other window that froze the game |
-| `poke:ADDR=HEX@REASON`, `tank:`, `ship:`, `pin:`, `gun:`, `launcher:`, `spawn:`, `wave:`, `invention:` | **staged RAM writes**, section 9 |
+| `poke:ADDR=HEX@REASON`, `tank:`, `ship:`, `pin:`, `gun:`, `launcher:`, `building:TILE,TYPE,X,Y`, `spawn:`, `wave:`, `invention:` | **staged RAM writes**, section 9 |
 | `type:TEXT`, `key:CODE` | keyboard; `\n` in TEXT is Return |
 | `screenshot:NAME`, `native:NAME` | PNG in `screens/`; with `--tape` and a window open, `native:` first runs 0.6 s (the window is drawn into the hidden bitplanes) and adds a `picture` row, which the comparator compares |
 
@@ -261,7 +262,11 @@ and bit 7 (tutorial, daily events skipped) set ([sim-port.md](sim-port.md)). Uni
   fall between two polls. Menus and windows poll in a tight loop, so `click:` works there.
 - **A breakpoint can stop twice for one arrival.** When a VBL interrupt is taken at the breakpoint, its `rte` returns to the
   same PC and stops again (seen at `$1269A`, same A5 record, about 5850 colour clocks apart). The TOD-gate observer drops
-  the repeat by its `record`; the other observers do not guard against it.
+  the repeat by its `record`. Since 2026-12-22 `boot.py` drops it for every address when the PC and all registers are unchanged
+  within 8000 colour clocks (`repeatedStops` in `run.json`); the PC alone is not enough, because the raster read of each wave entry
+  and the clock read of each enemy are as close together.
+- **`run_until` can stand still.** A target less than one emulator step ahead never moves the machine; `boot.py` looped there
+  (an idle run of scenario 1 hung twice at the same dialog) and now takes it as reached.
 - `date:` with a date already past fails at once (before 2026-12-22 it ran 20000 passes first).
 
 ## 8. Generic comparator
@@ -294,8 +299,9 @@ remake's own screen (`createScreen` / `createOrderScreen`) and gives it the reco
 Stops with a problem line when the remake opens or closes a menu or window differently, or the original stored a number
 other than the one typed. The strings posted per pass are compared. Replayed windows: staffing, tank and ship orders,
 F1..F6, trade and the market opened from it, intelligence with its pages, other building windows, the announcement and
-invention dialogs. The overview, council, offer and log-full windows are recorded but **not replayed**: a capture that
-goes through one gives exit 2 (`--until` an earlier snapshot). `game.ts` itself is still not run.
+invention dialogs, the overview, the council room with its reports, the Earth offers and the log-full dialog (section 11), several
+dialogs in one pass included. `game.ts` itself is still not run. `--pictures DIR` writes the remake's frame for each `picture` row
+(keep DIR outside the repository).
 
 **Game over.** When the last pass raises the announcement at `$E770` and no pass top follows, that pass is replayed too and the
 announcement number compared.
@@ -492,3 +498,110 @@ live remake was not checked for this.
 
 `121345-trade` is kept as a harness lesson: 50 typed for an item without demand opens no number entry in the original, and
 the replay stops there.
+
+## 11. Whole games without play, and the remaining windows (2026-12-22)
+
+"Equal" = exit 0: every compared byte at every checkpoint, every draw (pass, caller, range, seed, result), every clock and raster read,
+every message string and pass, and every compared pixel of the pictures. `scenario N` is row 0..9 of the original's list (`--scenario N`).
+
+**Idle games** (`--from scenario --scenario N play:130000,1000,alternate`): no input except closing dialogs, offers refused and accepted
+in turn. In all ten scenarios the ORIGINAL colony falls (announcement 1), and the remake falls in the same pass.
+
+| scenario | passes to the fall | game date | draws | result |
+|---|---|---|---|---|
+| 0 | 19033 | 02/08/2093 | 1517 | equal |
+| 1 | 16303 | 22/02/2093 | 1013 | equal, in two parts (0..12000, then from the saved state at 12000) |
+| 2 | 27861 | 10/02/2095 | 1570 | equal |
+| 3 | 11214 | 08/05/2092 | 673 | equal |
+| 4 | 14492 | 02/09/2092 | 3898 | equal |
+| 5 | 10067 | 02/03/2092 | 896 | equal |
+| 6 | 14114 | 02/11/2092 | 743 | equal after fix K |
+| 7 | 16232 | 02/03/2093 | 895 | equal after fixes A and S |
+| 8 | 10569 | 02/04/2092 | 3359 | equal |
+| 9 | 8541 | 01/12/2091 | 825 | equal |
+
+Scenario 7 was also compared every fourth pass through an invasion (40 checkpoints): equal.
+
+**Player-built colonies** (ten buildings, staffing entries, then `play:`): scenario 2 with offers accepted, 13711 passes to the fall, equal;
+scenario 7: 13320 passes, 1010 draws, equal (it had not fallen by then).
+
+**Windows**
+
+| window | content compared | result |
+|---|---|---|
+| overview | all layers, map click, preview click with a pin, corner, reopening; early and late colony | equal after fix L; the pin dots can be in the other blink phase |
+| council | room and six reports; early and late colony; refusal without a command centre | equal |
+| Earth offer | colonists (idle runs), scientists and tanks (staged chances), accepted and refused | equal after fixes O and M |
+| log full | natural, in the idle games | equal |
+| invention | all 18 texts and pictures (staged) | equal |
+| F1..F6, trade, market, staffing | late colony (scenarios 2 and 9) | equal |
+| intelligence | staged reports of several ages, pages | equal |
+| building windows | storage, fuel tanks, hospital, sports complex, ship yard, teleporter; refusals | equal |
+
+Faults found in the remake and fixed (each checked against the disassembly):
+
+- **K, kamikaze after a drift** (gameplay): the bomb hit a building the original spares (enemies.md).
+- **A, attack call of a unit that has just left the map**: the clock byte was not read. It moves only the replayed clock stream.
+- **S, `$142BA/$142BC`** not stored for arson, mine collapse and meteor. No visible effect known.
+- **O, offer window**: two invented text boxes that answered on the press; now buttons 8 and 9 on release (screens-misc.md).
+- **M, scientist requisition**: strings `$E5`/`$E6` were also posted to the message line; `$111CC` only patches the numbers into them.
+- **L, overview legend**: `$F560` wipes both legend panels first; the port wrote over the picture.
+- **P, side preview**: `$6ACE` restores x 256..319 from row 7; the port restored too small an area, so the roof and left edge of a
+  2 x 2 building's preview stayed on the panel after build mode. The port still leaves out row 7 (its own text is there).
+
+Artefacts, not faults: a picture taken before the window is swapped in (add `after:1`); the repeated breakpoint stop and the standing
+`run_until` (section 7); the first turn direction of a new gun, a raster read that older captures do not hold (`tape-turn.jsonl` now does);
+the build menu's leftover item `$142AA`, now seeded; a press in the first pass after a seed with units on the map (leave a few passes).
+
+**Not covered:** scientist and tank offers and the inventions other than by staging; own ships and tanks against a
+natural wave; a colony that survives; other seeds or timings (one per scenario); `game.ts` (order of dialogs after a pass; its disk menu is in section 12) and sound.
+
+## 12. The disk menu, game over, save and load, and the last building windows (2026-12-22)
+
+New in the tools:
+
+- `snapshot.py --tape` also writes `menu-tape.jsonl`: every button change, typed text and picture in the disk menu, and every print and
+  erase of its prompt lines (`$8462`, `$84F4`) and result lines (`$83A2`, `$7F0C`), with video frame, pointer and list mode (`$938D`).
+- After a game over dialog the pointer, button, key, `after:` and picture steps go on, and `pass:+1` after a click waits for the new game.
+- `--save-disk`: the original gets an expanded `disk.4` in a folder of the run (with the compressed file WHDLoad stops at the first use).
+  WHDLoad runs with `NoWriteCache`, so each write switches to the OS and the screen is black for some seconds: `after:25` after a save.
+  **The file is written only with `--fresh-boot` (about 8 minutes).** In a machine restored from the cached state the save works and can be
+  loaded again in that run, but it does not reach the file.
+- `node tools/compare_disk_menu.mjs RUN [--from-map | --game-over] [--entry LABEL [--load SLOT] [--ended FILE]]` replays the clicks in the
+  real `Game`, frame by frame, and compares the pictures and the order of the printed strings. `--entry` also compares the state the remake
+  itself has built at EXIT with a snapshot at the original's first pass top; `compare_snapshots.mjs` cannot see that, because it seeds from
+  the snapshot. Left out of `--entry`: the graphics addresses at `$13034` and the header pointer `$1453A` (written before every read).
+
+| compared | result |
+|---|---|
+| disk menu: landing, pressed icon, music list and pick, music and effects on/off, no game to save, EXIT refused, scenario list, picks, right click | equal after fixes W, E |
+| scenario pick + EXIT, from the boot menu and from the map's disk icon (no apparition): start state and the passes after it | equal after fix T |
+| disk icon in the map, music list, EXIT back | equal |
+| game over: the menu behind the dialog, EXIT and SAVE refused (SAVE closes an open list), list, pick, restart as scenario 3 and as the tutorial | equal after fix C |
+| announcements 0, 2 and 3 (staged causes) | equal |
+| save list, name prompt, typed name, save, load list, empty slot, load, format | flow and strings read from the original; the remake has its own pages here (below) |
+| a game saved by the original, loaded from that `disk.4` by the remake: state at the first pass | equal |
+| the original after its own load, 80 passes | equal |
+| building windows: both launchers, ship yard states, teleporter (no pins, eight pins, several picks), power refusals, command centres on/off, and the click-only names of laboratory, radars, living quarters, generators, armament lab, chemical plant, moss converter, power station, mines, hydroponics, HQ, store, tank yard, workshop, launch pad, life support, construction site | equal after fix D |
+
+Faults found in the remake and fixed (each checked against the disassembly):
+
+- **W, scenario icon:** the remake asked for the scenario disk (`$13B`) and waited for a second click. That is Disk.1's code, but the slave
+  overwrites the call at `$8632` (also `$8314`, `$857E`, `$85FE`) with its own check, which asks nothing. The list opens on the release.
+- **E, erased strips of the disk menu:** the pattern is the MAIN picture's, sampled once at start-up (`$4F92`), not the disk picture's; the ten
+  list rows are erased when the menu opens (`$82B8`); a 37-byte print leaves the menu's 38-byte prompt erase in place.
+- **T, F3 tax copy `$144FC`:** the reset `$866E` does not touch it. The image holds 10, the remake showed 0 until the first month ended.
+- **C, wave cursor `$12A94`:** only the spawner writes it (`$1190E`), so it carries over into the next game or load of a session (as `$144FC`
+  does into the next new game). The remake started every game at `$80`.
+- **D, teleporter:** a pick erases x 64..207 (`$CC7C`), and the number reaches x 209, so the end of an earlier number stays.
+- A Disk.4 continuation now runs its first pass right after EXIT, as every other entry does (one frame after the release in the original).
+
+By design not the original's: the save and load pages (slots of the browser), the format icon (a remark instead of the `$130` prompt), and the
+right click on the name prompt. Under the slave (`$8966`) the RIGHT button accepts the default name; in the remake the left one does and the
+right one cancels.
+
+Artefacts, not faults: storage windows on staged records with tile 2 or 3 differ (natural records hold tile 1); a script that continues at the
+name prompt with a left click never leaves it.
+
+**Not covered:** an own colony saved late, with units, by the original; saves of the remake's own pages (no counterpart); timing of the load
+prompts; sound.

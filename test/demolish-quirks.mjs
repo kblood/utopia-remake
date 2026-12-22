@@ -100,6 +100,26 @@ function place(world, state, tile, x, y) {
   check("no record at a cell: demolition refused, countdown alone", builder.demolish(20, 20) === false && state.byte(SPORTS_COUNTDOWN) === 7);
 }
 
+// ---- the A6 cell apart from $142BA/$142BC (kamikaze, $11A4E) ----------------------------------------------------------
+{
+  const { state, world, builder } = fresh();
+  place(world, state, TILE_OTHER, 12, 12);
+  world.cells[12 * MAP_WIDTH + 11] = 0x38;
+  const cells = [];
+  const ok = builder.demolish(12, 12, cells, true, { x: 11, y: 12 });
+  check("A6 on cleared ground: that cell becomes rubble, the building at $142BA/$142BC stays ($7334, $739E)",
+    ok && world.objects[1] === TILE_OTHER && (world.cells[12 * MAP_WIDTH + 11] & 0x3ff) === 0x9e && world.cells[12 * MAP_WIDTH + 12] === TILE_OTHER && cells.length === 0);
+}
+{
+  // $737E: the tile under A6 selects the site path, $753C then looks the record up by $142BA/$142BC.
+  const { state, world, builder } = fresh();
+  place(world, state, 0x32, 12, 12);
+  world.objects[3] = TILE_OTHER; // the target tile
+  world.cells[12 * MAP_WIDTH + 11] = 0x32; // a cell of a neighbouring site
+  const ok = builder.demolish(12, 12, [], true, { x: 11, y: 12 });
+  check("A6 on a construction site: the site at $142BA/$142BC is cancelled", ok && world.objects[1] === 0 && state.word(OBJECT_COUNT) === 0 && (world.cells[12 * MAP_WIDTH + 12] & 0x3ff) === 0x38);
+}
+
 // ---- warehouse share ($7470-$749E) ----------------------------------------------------------------------------------
 // Normal stock. Total 3 (type word T+$C), stock goods 0..4 = 10, 20, 30, 0, 5, stored weight 10030, capacity 200000.
 // Weights $B0EC = 100, 200, 1, 2000, 1000.

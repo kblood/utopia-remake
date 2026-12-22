@@ -36,6 +36,13 @@ const VIEW = VIEW_CELLS;
 const CLIP_RIGHT = 256; // objects whose left edge is at x >= 256 (or x < 0) are not drawn at all ($3768..$3770)
 const MARKER_COUNT = 8;
 const NO_MARKER = 0xff;
+/** The pointed-at view cell (`$14636`) and the blink bit `$156A9` bit 1, which the draw toggles. */
+export interface SelectionCursor {
+  readonly vx: number;
+  readonly vy: number;
+  readonly phase: { value: number };
+}
+
 const MAX_NEIGHBOUR_ROWS = 16; // neighbour tiles drawn in front of a unit must be flat ($66FC)
 /** Map flag bit 10: an animated cell; any visible one sets the redraw gate `$156A9` bit 3 in `$6936`, whether or not its id changes. */
 const CELL_ANIMATED = 0x400;
@@ -493,7 +500,7 @@ export class ObjectLayer {
     screen: Screen,
     scrollX: number,
     scrollY: number,
-    cursor?: { readonly vx: number; readonly vy: number; readonly phase: { value: number } },
+    cursor?: SelectionCursor,
   ): void {
     const pass = this.beginFrame(scrollX, scrollY, this.passGate ?? undefined);
     for (const { vx, vy } of PAINTER_CELLS) {
@@ -504,10 +511,10 @@ export class ObjectLayer {
       if (!skip && cursor && cursor.vx === vx && cursor.vy === vy) {
         const cursorTile = cursor.phase.value === 0;
         cursor.phase.value ^= 1;
-        if (cursorTile) tile = this.tiles[58];
+        if (cursorTile) tile = this.selectionTile;
       }
       if (tile && !skip) this.drawTile(tile, anchorX(vx, vy), anchorY(vx, vy));
-      pass.drawAfterCell(screen, vx, vy);
+      pass.drawAfterCell(screen, vx, vy, cursor);
     }
     this.drawMarkers(screen, scrollX, scrollY);
   }
@@ -523,6 +530,11 @@ export class ObjectLayer {
   /** @internal map tile of a view cell (ids are 1-based); undefined when there is none. */
   tileAt(scrollX: number, scrollY: number, vx: number, vy: number): Tile | undefined {
     return this.tiles[(this.cells[(scrollY + vy) * MAP_WIDTH + scrollX + vx] & TILE_ID_MASK) - 1];
+  }
+
+  /** @internal the blinking selection tile, descriptor index 58 (`$1D0`). */
+  get selectionTile(): Tile | undefined {
+    return this.tiles[58];
   }
 
   /** @internal draws a tile (used by the neighbour redraw of a frame pass). */
@@ -616,25 +628,33 @@ export class FramePass {
   }
 
   /** Draws the entries the cursor yields for view cell (vx, vy), each after its own neighbour redraw when flag bit 0 asks for it. */
-  drawAfterCell(screen: Screen, vx: number, vy: number): void {
+  drawAfterCell(screen: Screen, vx: number, vy: number, cursor?: SelectionCursor): void {
     for (const e of this.cursor.turn(orderKey(vx, vy), this.gate.open)) {
       // The entry fixes the position; `$6606`-`$6618` and `$377A`-`$37B2` read the rest from the record when it is drawn.
       const live = this.layer.live(e);
-      if ((e.flags & FLAG_NEIGHBOURS) !== 0 && (live.dx !== 0 || live.dy !== 0)) this.drawNeighbours(e, live.frame);
+      if ((e.flags & FLAG_NEIGHBOURS) !== 0 && (live.dx !== 0 || live.dy !== 0)) this.drawNeighbours(e, live.frame, cursor);
       if (live.ref !== null) this.layer.blit(screen, live.type, live.frame, live.anim, e.vx, e.vy, e.dx, e.dy, e.lift);
     }
   }
 
   // The flat tiles in front of a moving entry are drawn right before it so it appears on top of them; each is marked so the
   // normal cell loop skips it later. An already marked neighbour is left alone; the mark never hides objects.
-  private drawNeighbours(e: DrawEntry, facing: number): void {
+  // `$66C8`-`$66DC`: `$65DC` has already moved the painter table pointer to the NEXT cell, so each neighbour drawn while the
+  // selected cell is the next one in painter order advances the blink bit, and shows the selection tile when the bit was clear.
+  private drawNeighbours(e: DrawEntry, facing: number, cursor?: SelectionCursor): void {
+    const next = PAINTER_CELLS[64 - orderKey(e.vx, e.vy)];
+    const selected = cursor !== undefined && next !== undefined && cursor.vx === next.vx && cursor.vy === next.vy;
     for (const [ox, oy] of neighbourOffsets(facing)) {
       const nx = e.vx + ox;
       const ny = e.vy + oy;
       if (nx < 0 || nx >= VIEW || ny >= VIEW || ny < 0) continue;
       const key = ny * VIEW + nx;
       if (this.marked.has(key)) continue;
-      const tile = this.layer.tileAt(this.scrollX, this.scrollY, nx, ny);
+      let tile = this.layer.tileAt(this.scrollX, this.scrollY, nx, ny);
+      if (selected) {
+        if (cursor.phase.value === 0) tile = this.layer.selectionTile;
+        cursor.phase.value ^= 1; // before the height test, so a tall tile that is not drawn counts too
+      }
       if (!tile || tile.rows > MAX_NEIGHBOUR_ROWS) continue;
       this.layer.paintTile(tile, nx, ny);
       this.marked.add(key);

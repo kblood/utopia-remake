@@ -120,13 +120,15 @@ function upd(input = NONE) {
 }
 const idle = (n = 1) => { for (let i = 0; i < n; i++) upd(NONE); };
 function settle() {
+  // The clicks of a finished ship hold the main loop, and with it the input, for 44 VBLs ($4126-$414C): a click made then is lost.
+  while (game.stage === "map" && game.map?.launchWait > 0) upd(NONE);
   for (let n = 0; n < 40; n++) {
     if (game.stage === "announce") {
       upd(at(false, 279, 146)); upd(at(true, 279, 146)); upd(at(false, 279, 146));
     } else if (game.stage === "offer") {
       const accept = game.map?.sim.pending?.offer?.price * 2 < game.map.world.state.signedLong(A.money);
-      const x = accept ? 111 : 207;
-      upd(at(false, x, 148)); upd(at(true, x, 148)); upd(at(false, x, 148));
+      const x = accept ? 304 : 280; // command buttons 8 and 9
+      upd(at(false, x, 147)); upd(at(true, x, 147)); upd(at(false, x, 147));
     } else return;
   }
 }

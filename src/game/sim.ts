@@ -152,7 +152,8 @@ export interface SimOptions {
   // footprint returns the cells `$75A8` listed (`[]` when nothing was a building: ground, construction site, refusal) and
   // `bomb` blasts exactly those. A void/invalid report is unknown, so no blast is presented rather than inventing a cell.
   // The third argument models `$156A9` bit 4, which `$12332` sets only around `$7372` so occupied vents can be demolished.
-  demolishAt?: (x: number, y: number, bombing?: boolean) => DemolishFootprint | void;
+  // `at` is the cell whose map word the original has in A6 (tile test, ground clearing); given only when it is not (x, y).
+  demolishAt?: (x: number, y: number, bombing?: boolean, at?: { x: number; y: number }) => DemolishFootprint | void;
   // When true an Earth offer waits in `pending` (and time stops) until resolveOffer() is called,
   // instead of asking `decide`.
   interactive?: boolean;
@@ -214,7 +215,7 @@ export class Sim {
   private spawnUnit: (x: number, y: number, advanced: boolean) => boolean;
   private yardExit: (x: number, y: number) => { x: number; y: number } | null;
   private interactive: boolean;
-  private demolishAt: (x: number, y: number, bombing?: boolean) => DemolishFootprint | void;
+  private demolishAt: (x: number, y: number, bombing?: boolean, at?: { x: number; y: number }) => DemolishFootprint | void;
   private destroyUnit: () => DestroyedUnit | null;
   private effectHook: ((kind: EffectKind, x: number, y: number) => void) | undefined;
   private spawnEnemyHook: (spawn: EnemySpawn) => boolean;
@@ -459,11 +460,20 @@ export class Sim {
   // (always, even when nothing was demolished), then one `$1237C` blast per listed cell in list order. The blast is the
   // `explosion` effect: the host applies the visible-window, volume and 30-slot pool rules of `$1237C` once per cell.
   // Without a footprint report, no cell is presented: the original only calls `$1237C` for cells explicitly listed by `$7372`.
-  bomb(x: number, y: number): void {
-    const footprint = this.demolishAt(x, y, true);
+  // Every caller stores the cell in the scratch words `$142BA/$142BC` first (`$10D58` arson, `$116B0` meteor, `$11A46`, `$11CE2`,
+  // `$122A2`, `$12790` enemies). `at`: the A6 cell of a kamikaze whose reservation pointer names another cell (`$11A4E`).
+  bomb(x: number, y: number, at?: { x: number; y: number }): void {
+    this.setClickCell(x, y);
+    const footprint = at && (at.x !== x || at.y !== y) ? this.demolishAt(x, y, true, at) : this.demolishAt(x, y, true);
     this.state.setWord(0x1346a, this.state.word(0x1346a) + 1);
     const cells: DemolishFootprint = Array.isArray(footprint) ? footprint : [];
     for (const [cx, cy] of cells) this.effect("explosion", cx, cy);
+  }
+
+  /** `$142BA/$142BC`: the shared scratch words for the cell a demolition works on. */
+  private setClickCell(x: number, y: number): void {
+    this.state.setWord(0x142ba, x);
+    this.state.setWord(0x142bc, y);
   }
 
   get gameOver(): boolean {
@@ -500,6 +510,14 @@ export class Sim {
     if (from === null) return;
     this.tileExchange = from.tileExchange;
     this.tileExchangeAssumed = from.tileExchangeAssumed;
+  }
+
+  /**
+   * The wave cursor `$12A94` of the session this one replaces. Only the spawner writes it (`$1190E`): neither the new-game reset nor the load
+   * reset touches it, and a save does not hold it, so it carries over. The group `$156B2` beside it is cleared (`$875C`).
+   */
+  carryWaveCursor(from: Sim | null): void {
+    if (from !== null) this.aliens.restoreSpawner(0, from.aliens.spawner.cursor);
   }
 
   // `$11024`: exchanges the data-address longs of descriptor entries 4/51 and 50/54. Applying it twice is the identity.
@@ -876,6 +894,7 @@ export class Sim {
       if (((o[at] << 8) | o[at + 1]) !== TILE_MINE) continue;
       if (skip-- > 0) continue;
       const x = o[at + 4], y = o[at + 5];
+      this.setClickCell(x, y); // $110CA
       this.demolishAt(x, y);
       this.effect("focus", x, y); // $110E6 -> $11432: the bookmark goes to the mine's cell, before the message
       this.msg(0xdf);
@@ -907,7 +926,8 @@ export class Sim {
     if (s.byte(V.tradeFail) === 0) this.msg(0xdc);
   }
 
-  // $111A6: Earth requisitions scientists; refusing costs a fine.
+  // $111A6: Earth requisitions scientists; refusing costs a fine. Strings $E5/$E6 are the dialog's own text (the numbers are patched
+  // in at $111EE/$1123C); nothing is posted to the message line.
   private eventScientistsRequisition(chance: number): void {
     const s = this.s;
     if (((this.roll(100) - chance) & 0x80) === 0) return;
@@ -915,7 +935,6 @@ export class Sim {
     if (s8(sci) <= 0xf) return;
     const count = Math.max(sci >> 2, 5);
     const fine = divuReg(s.long(V.money), this.roll(8) + 2) & 0xfffe;
-    // $E5 / $E6 are looked up and patched only for the dialog ($111CC, $1121A): no $551A or $5A8C call here (offer.ts draws them).
     this.ask({ what: "scientists", count, price: fine }, (accepted) => {
       if (!accepted) {
         s.setLong(V.money, s.long(V.money) - fine);

@@ -35,6 +35,9 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import xpk_mash  # noqa: E402
+
 REPO = Path(__file__).resolve().parents[2]
 
 # ---- machine-local defaults; each can be overridden by an environment variable or a command-line option --------------
@@ -294,11 +297,14 @@ def stage_kickstart(paths: Paths, cache: Path, wall_timeout: float = 90.0) -> Pa
     return target
 
 
-def prepare(paths: Paths, machine: dict | None = None, audio: bool = False) -> dict:
+def prepare(paths: Paths, machine: dict | None = None, audio: bool = False, save_disk: bool = False) -> dict:
     """Stage ROM, boot tree and config. Returns a dict with 'config', 'boot', 'rom', 'key', 'cache' and 'machine'.
 
     The staged tree lives in captures/cache/<key>/, where key covers the emulator, ROM, game files, boot support files and
     machine settings, so a cached save state is only reused for identical inputs.
+
+    save_disk: stage Disk.4 expanded. WHDLoad stops at the first use of a compressed save file; it reads the file at start-up, so
+    this needs its own boot (and cached state).
     """
     machine = {**MACHINE_DEFAULT, **(machine or {})}
     _need_file(paths.copperline, "copperline.exe", ENV["copperline"])
@@ -317,17 +323,29 @@ def prepare(paths: Paths, machine: dict | None = None, audio: bool = False) -> d
     stat = paths.copperline.stat()
     identity = {"inputs": inputs, "machine": machine, "audio": audio, "startup": STARTUP_SEQUENCE,
                 "emulator": [stat.st_size, int(stat.st_mtime)]}
+    startup = STARTUP_SEQUENCE
+    if save_disk:
+        if "disk.4" not in names:
+            raise HarnessError("a save disk needs the game's disk.4")
+        # Without its write cache WHDLoad writes a save to the file at once; it would else do so when the player quits (the slave has no quit key).
+        startup = identity["startup"] = STARTUP_SEQUENCE.replace("Utopia.Slave", "Utopia.Slave NoWriteCache")
+        identity["saveDisk"] = "expanded"
     key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:16]
     cache = cache_root / key
     boot_dir = cache / "boot"
     (boot_dir / "S").mkdir(parents=True, exist_ok=True)
-    (boot_dir / "S" / "Startup-Sequence").write_bytes(STARTUP_SEQUENCE.encode("ascii"))
+    (boot_dir / "S" / "Startup-Sequence").write_bytes(startup.encode("ascii"))
     copies = [(paths.support / n, boot_dir / n, inputs[f"support/{n}"]) for n in SUPPORT_FILES]
-    copies += [(paths.game / n, boot_dir / "Utopia" / n, inputs[f"game/{n}"]) for n in names]
+    copies += [(paths.game / n, boot_dir / "Utopia" / n, inputs[f"game/{n}"]) for n in names if not (save_disk and n == "disk.4")]
     for source, dest, digest in copies:
         dest.parent.mkdir(parents=True, exist_ok=True)
         if not dest.is_file() or _sha256(dest) != digest:
             shutil.copyfile(source, dest)
+    if save_disk:
+        raw, dest = (paths.game / "disk.4").read_bytes(), boot_dir / "Utopia" / "disk.4"
+        disk = xpk_mash.unpack_xpk(raw) if raw[:4] == b"XPKF" else raw
+        if not dest.is_file() or dest.read_bytes() != disk:
+            dest.write_bytes(disk)
     config = cache / "copperline.toml"
     config.write_text(
         f"rom = '{rom}'\n"
@@ -344,6 +362,16 @@ def prepare(paths: Paths, machine: dict | None = None, audio: bool = False) -> d
     return {"config": config, "boot": boot_dir, "rom": rom, "key": key, "cache": cache, "machine": machine, "audio": audio}
 
 
+def writable_copy(staged: dict, run_dir: Path) -> dict:
+    """The staged boot tree copied into the run folder and mounted writable, so that a save changes only that run's Disk.4."""
+    tree = run_dir / "boot"
+    shutil.copytree(staged["boot"], tree)
+    config = run_dir / "copperline.toml"
+    text = staged["config"].read_text(encoding="utf-8")
+    config.write_text(text.replace(f"path = '{staged['boot']}'", f"path = '{tree}'").replace("readonly = true", "readonly = false"), encoding="utf-8")
+    return {**staged, "boot": tree, "config": config}
+
+
 # ---- the running emulator -------------------------------------------------------------------------------------------------
 def _stop_process(proc: subprocess.Popen) -> None:
     if proc.poll() is not None:
@@ -356,17 +384,23 @@ def _stop_process(proc: subprocess.Popen) -> None:
         proc.wait(10)
 
 
+REPEAT_CCK = 8000
+
+
 class Machine:
     """A headless Copperline process plus its single control connection. Use as a context manager."""
 
     def __init__(self, proc: subprocess.Popen, client: ControlClient, run_dir: Path, logfile):
         self.proc = proc
+        self._last_stop: tuple | None = None
+        self.repeated_stops = 0
         self.client = client
         self.run_dir = run_dir
         self._logfile = logfile
         self._installed: dict[int, int] = {}  # pc -> breakpoint id on the server
         self.breaks: set[int] = set()  # addresses a caller is waiting for: reaching one ends a run
         self.observers: dict = {}  # pc -> handler(stop): called on every arrival, the run then continues
+        self.on_button = None  # called after every button change
         self.buttons = {"left": False, "right": False}  # what this client last told the emulator to hold down
 
     # -- life cycle
@@ -429,12 +463,23 @@ class Machine:
             stop = self.call("run_until", {"seconds": slice_end}, timeout=180)
             if stop.get("reason") in ("breakpoint", "watchpoint"):
                 pc = stop.get("pc")
+                # A VBL interrupt taken at a breakpoint returns to the same PC and stops there again, some 5850 colour clocks
+                # later, with every register as it was. A loop also reaches an address twice that fast (the raster read of each
+                # wave entry, the clock read of each enemy): there the registers differ, and the stop counts.
+                regs = {k: v for k, v in self.regs().items() if k not in ("sr", "pc")}
+                last, self._last_stop = self._last_stop, (pc, stop.get("cck"), regs)
+                if last and last[0] == pc and last[2] == regs and None not in (last[1], stop.get("cck")) and 0 < stop["cck"] - last[1] < REPEAT_CCK:
+                    self.repeated_stops += 1
+                    if time.monotonic() > deadline:
+                        raise StageTimeout(f"wall-clock limit {wall_timeout:.0f} s reached at pc ${pc:X}")
+                    continue
                 handler = self.observers.get(pc)
                 if handler is not None:
                     handler(stop)
                 if handler is None or pc in self.breaks:
                     return stop
-            elif stop.get("seconds", 0) >= target:
+            elif stop.get("seconds", 0) >= target or stop.get("seconds", 0) <= now["seconds"]:
+                # the second case: the target lies less than one emulator step ahead, so the machine did not move and never will
                 return {**stop, "reason": "time"}
             if time.monotonic() > deadline:
                 raise StageTimeout(f"wall-clock limit {wall_timeout:.0f} s reached at emulated {stop.get('seconds')} s (target {target:.1f} s)")
@@ -542,6 +587,8 @@ class Machine:
             params["right"] = right
             self.buttons["right"] = right
         self.call("input.mouse", params)
+        if self.on_button and (left is not None or right is not None):
+            self.on_button()
 
     def click(self, hold: float = 0.2, settle: float = 0.2) -> None:
         """Press and release the left button with emulated time between, so a once-per-pass poll sees both."""

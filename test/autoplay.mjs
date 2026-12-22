@@ -326,10 +326,10 @@ async function runAutoplay(spec) {
     counters.logFullDialogs++;
   }
   function answerOffer(acceptThis) {
-    const x = acceptThis ? 111 : 207;
-    update({ leftButton: false, pointerX: x, pointerY: 148 });
-    update({ leftButton: true, pointerX: x, pointerY: 148 });
-    update({ leftButton: false, pointerX: x, pointerY: 148 });
+    const x = acceptThis ? 304 : 280; // command buttons 8 and 9
+    update({ leftButton: false, pointerX: x, pointerY: 147 });
+    update({ leftButton: true, pointerX: x, pointerY: 147 });
+    update({ leftButton: false, pointerX: x, pointerY: 147 });
     counters.offers++;
   }
   // The dialogs the sim queues (announcements, Earth offers). An offer is accepted when the colony can pay for it. Keep-alive

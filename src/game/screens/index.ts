@@ -16,7 +16,7 @@ export type { OverviewUnits, ScreenContext, ScreenKind, ScreenScene } from "./ty
 export { marketRefusal } from "./trade.js";
 export { reportRefusal } from "./reports.js";
 export { councilRefusal } from "./council.js";
-export { MarkerMode, markerMessageText, placeNextMarker } from "./markers.js";
+export { MarkerMode, markerMessageText, placeNextMarker, pressMarkerKey } from "./markers.js";
 export type { MarkerResult } from "./markers.js";
 
 export function createScreen(kind: ScreenKind, ctx: ScreenContext): ScreenScene {

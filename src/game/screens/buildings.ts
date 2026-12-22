@@ -597,6 +597,8 @@ class TeleportScreen extends TracedPanel {
   private readonly rects: { x0: number; x1: number; y0: number; y1: number }[];
   private readonly pins: ({ x: number; y: number } | null)[];
   private selected = NO_PIN;
+  /** Pins picked since the window opened, latest last: what earlier numbers left right of the erased field stays (`drawContent`). */
+  private readonly picks: number[] = [];
 
   constructor(
     ctx: ScreenContext,
@@ -625,8 +627,14 @@ class TeleportScreen extends TracedPanel {
     this.pins.forEach((p, n) => {
       if (p) blitIcon(screen, this.sprites, n + 1, this.rects[n].x0 - 8, this.rects[n].y1);
     });
-    if (this.selected !== NO_PIN) {
-      const text = this.ctx.strings.patched(0x10b, [0x31 + this.selected]); // $CC56-$CC74
+    // `$CC7C`-`$CC84`: each pick prints the line through `$539E`, which first erases `$12` byte columns (x 64..207, 6 rows). The number
+    // reaches over 207, so the part of an earlier number beyond it is not erased.
+    const field = { x: 64, y: 102, w: 0x12 * 8, h: 6 };
+    const clean: number[] = [];
+    for (let i = 0; i < field.w * field.h; i++) clean.push(screen.pixels[(field.y + Math.floor(i / field.w)) * 320 + field.x + (i % field.w)]);
+    for (const pin of this.picks) {
+      clean.forEach((c, i) => screen.set(field.x + (i % field.w), field.y + Math.floor(i / field.w), c));
+      const text = this.ctx.strings.patched(0x10b, [0x31 + pin]); // $CC56-$CC74
       this.ui.text(screen, text, 68, 102, COLOR.highlight);
     }
   }
@@ -634,7 +642,10 @@ class TeleportScreen extends TracedPanel {
   protected override onClick(): void {
     const { x, y } = this.pointer;
     const n = this.rects.findIndex((r) => x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1);
-    if (n >= 0 && this.pins[n]) this.selected = n;
+    if (n < 0 || !this.pins[n]) return;
+    this.selected = n;
+    if (this.picks.includes(n)) this.picks.splice(this.picks.indexOf(n), 1); // the same pixels again: one entry per pin is enough
+    this.picks.push(n);
   }
 
   protected override onButton(index: number): "running" | "close" {

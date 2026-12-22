@@ -358,6 +358,20 @@ for (const [mark, clobbers] of [[true, true], [true, false], [false, true]]) {
   k.enemies.pass({ enemyTick: false, moveTick: false });
   check("kamikaze: the hit leaves its cell in $142BA/$142BC", k.bombs.length === 1 && words(k) === `${at.x + 4},${at.y + 7}`, words(k));
 
+  // $11A4E: `$12332` gets the map word of the reservation (+$16). A retargeted kamikaze drifts one cell on its old velocity without
+  // a new claim; when that cell is the new target it dives with the pointer one cell behind (seen in the original, scenario 6).
+  const calls = [];
+  const d = fresh();
+  d.sim.bindRuntimeHooks({ demolishAt: (...args) => void calls.push(args) });
+  const from = freeArea(d.world);
+  const [fx, fy] = [from.x + 4, from.y + 4];
+  const drifter = spawn(d, true, 26, fx, fy, 2);
+  Object.assign(drifter, { mode: 1, targetX: fx + 1, targetY: fy, vx: 2, vy: 1, aux: 10, lift: 12 });
+  d.cells[mapIndexOf(fx + 1, fy)] |= ACTIVE;
+  for (let i = 0; i < 40 && calls.length === 0; i++) d.enemies.pass({ enemyTick: false, moveTick: false });
+  check("kamikaze: after a drift without a claim the bomb gets the target cell and, apart, the cell of the stale reservation",
+    calls.length === 1 && calls[0][0] === fx + 1 && calls[0][1] === fy && calls[0][3]?.x === fx && calls[0][3]?.y === fy, JSON.stringify(calls));
+
   const c = fresh();
   const ca = freeArea(c.world);
   const crusher = spawn(c, false, 24, ca.x + 4, ca.y + 4, 0, [24, 9, 0, 4, 1, 0x83, 1, 0]);
@@ -365,6 +379,28 @@ for (const [mark, clobbers] of [[true, true], [true, false], [false, true]]) {
   c.cells[mapIndexOf(ca.x + 5, ca.y + 4)] |= ACTIVE | BLOCKED;
   c.enemies.pass({ enemyTick: true, moveTick: false });
   check("crusher: the building it walks into leaves its cell in $142BA/$142BC", c.bombs.length === 1 && words(c) === `${ca.x + 5},${ca.y + 4}`, `${words(c)} bombs ${JSON.stringify(c.bombs)}`);
+}
+
+// $11950 / $11AD0 call `$1266A` after the step even when the step removed the unit; only type 26 is tested first ($11AB4). The freed
+// record has x = y = 0, so the scan reads the clock byte and stops at the border (0, -1).
+{
+  const reads = (air, type, enemyTick) => {
+    let count = 0;
+    const env = fresh();
+    env.sim.hardware.todLow = () => (count++, 0);
+    const unit = spawn(env, air, type, 50, 20, 0);
+    // The step removes the unit itself, as the map edge does: the walker while it picks a target, the aircraft in its move.
+    unit.mode = air ? 3 : 6;
+    env.enemies[air ? "airMove" : "pickTarget"] = () => (air ? env.enemies.destroyAir(unit, false) : env.enemies.destroyGround(unit, false), air ? -1 : null);
+    const slots = air ? env.enemies.airSlots : env.enemies.groundSlots;
+    env.enemies.pass({ enemyTick, moveTick: false });
+    return { count, gone: !slots.includes(unit), bombs: env.bombs.length };
+  };
+  const walker = reads(false, 22, true), bomber = reads(true, 25, true), kamikaze = reads(true, 26, true), quiet = reads(false, 22, false);
+  check("walker gone in its own step on the enemy tick: the attack still reads the clock byte once, and nothing else happens", walker.gone && walker.count === 1 && walker.bombs === 0, JSON.stringify(walker));
+  check("bomber gone in its own step: the same", bomber.gone && bomber.count === 1 && bomber.bombs === 0, JSON.stringify(bomber));
+  check("kamikaze (type 26) gone in its own step: no read ($11AB4)", kamikaze.gone && kamikaze.count === 0, JSON.stringify(kamikaze));
+  check("no enemy tick: no read", quiet.gone && quiet.count === 0, JSON.stringify(quiet));
 }
 
 {

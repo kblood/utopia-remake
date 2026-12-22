@@ -79,7 +79,7 @@ const downInput = (x, y) => ({ ...idleInput(x, y), leftButton: true });
 const names = records.map((r) => r.labelCodes);
 const hitAt = (x, y) => {
   const s = new DiskMenuScene(disk1, strings);
-  s.openScenarioList(names, false);
+  s.openScenarioList(names);
   s.update(idleInput(x, y));
   s.update(downInput(x, y));
   const result = s.update(idleInput(x, y));
@@ -96,7 +96,7 @@ check("nothing below the list picks", hitAt(100, rowTop(11)) === null);
 // A list with fewer names than rows: the rows past the last name are not rows, so nothing there picks (the list's labels bound the hit test).
 const shortPick = (count, row) => {
   const s = new DiskMenuScene(disk1, strings);
-  s.openScenarioList(names.slice(0, count), false);
+  s.openScenarioList(names.slice(0, count));
   s.update(idleInput(100, rowTop(row)));
   s.update(downInput(100, rowTop(row)));
   const result = s.update(idleInput(100, rowTop(row)));
@@ -125,8 +125,6 @@ game.strings = gameStrings;
 game.bootMenuOpen = false;
 game.openDiskMenu();
 iconClick(DISK_BUTTON.scenario);
-frame(true, 0, 0); // the wait's press (`$2E48`) opens the list
-frame(false, 0, 0);
 check("icon 2 opens the scenario list on the disk picture (stage scenario, the disk scene holds it, no page)", game.stage === "scenario" && game.diskMenu?.listKind === "scenario" && game.menu === null);
 check("the list's rows are the ten record names in order (no EXIT row)", JSON.stringify(game.diskMenu.listRows.map((r) => r.join())) === JSON.stringify(records.map((r) => r.labelCodes.join())));
 check("the list prompt is $13D on open (the list's prompt, $865A)", game.diskMenu.promptCodes?.join() === strings.get(SCENARIO_OPEN_STRING).join());
@@ -169,8 +167,11 @@ function inkPixels(codes, x, y) {
 const bgScreen = new Screen();
 decodePicture(disk1, DISK_MENU_PICTURE, bgScreen);
 const bg = bgScreen.pixels.slice();
-// The `$51E6` pattern: the picture's byte column 19 (x 152..159), rows 70..77, repeated per byte; row = y & 7, column = x & 7.
-const pattern = (px, py) => bg[(70 + (py & 7)) * W + 152 + (px & 7)];
+// The `$51E6` pattern: the MAIN picture's byte column 19 (x 152..159), rows 70..77 (`$4F92` samples it at start-up, before the disk
+// picture), repeated per byte; row = y & 7, column = x & 7.
+const mainScreen = new Screen();
+decodePicture(disk1, PICTURES.main, mainScreen);
+const pattern = (px, py) => mainScreen.pixels[(70 + (py & 7)) * W + 152 + (px & 7)];
 const erased = (px, py, yTop) => px >= T.labelX - (T.labelX & 7) && px < T.labelX - (T.labelX & 7) + T.eraseBytes * 8 && py >= yTop && py < yTop + T.eraseRows;
 // Expected palette index of every pixel in [y0, y1) for a row drawn at yTop with `codes`; `bar` adds the hover bar (colour 7).
 function expectedBand(codes, yTop, y0, y1, bar = false) {
@@ -195,7 +196,7 @@ const mismatches = (screen, expected, y0, y1) => {
 
 // A list built like the game's (no hover), with its $13D prompt.
 const rest = new DiskMenuScene(disk1, strings);
-rest.openScenarioList(names, false);
+rest.openScenarioList(names);
 let totalInk = 0;
 let rowMismatch = 0;
 for (let i = 0; i < 10; i++) {
@@ -218,7 +219,7 @@ check("the list's background is the disk picture, not the remake's main picture"
   return diff > 0 && rest.screen.pixels[5 * W + 300] === bg[5 * W + 300];
 })());
 
-// The prompt line: $13D at y $A3, the pattern erase 37 bytes from x 8, then the text in colour 1.
+// The prompt line: $13D at y $A3, the pattern erase from x 8 (38 bytes since the menu opened, `$82B8`; the print's own is 37), then the text in colour 1.
 const promptY = MESSAGE_AREA.prompt.y[0];
 {
   const yEnd = promptY + MESSAGE_AREA.lineHeight;
@@ -227,24 +228,24 @@ const promptY = MESSAGE_AREA.prompt.y[0];
   for (let py = promptY; py < yEnd; py++) {
     for (let px = 0; px < W; px++) {
       let v = bg[py * W + px];
-      if (px >= MESSAGE_AREA.x && px < MESSAGE_AREA.x + MESSAGE_AREA.prompt.printBytes * 8 && py < yEnd) v = pattern(px, py);
+      if (px >= MESSAGE_AREA.x && px < MESSAGE_AREA.x + MESSAGE_AREA.prompt.clearBytes * 8 && py < yEnd) v = pattern(px, py);
       if (ink.has(`${px},${py}`)) v = 1;
       if (rest.screen.pixels[py * W + px] !== v) n++;
     }
   }
-  check("prompt line: $13D at x 8, y $A3 over its 37-byte pattern erase, matches the independent decode", n === 0 && ink.size > 100, `mismatches ${n} ink ${ink.size}`);
+  check("prompt line: $13D at x 8, y $A3 over the 38-byte pattern erase, matches the independent decode", n === 0 && ink.size > 100, `mismatches ${n} ink ${ink.size}`);
 }
 
 // Hover: the pointer on record row 3 draws the $818C bar behind its text (remake order, unverified against the original); leaving
 // the row restores the rest picture exactly.
 const hover = new DiskMenuScene(disk1, strings);
-hover.openScenarioList(names, false);
+hover.openScenarioList(names);
 hover.update(idleInput(100, topT(3) + 4));
 const hovered = hover.screen.pixels.slice();
 const hover3 = expectedBand(records[3].labelCodes, topT(3), topT(3), topT(3) + T.pitch, true);
 check("hover on row 3 draws the colour-7 bar over the erase, with the text on top (the remake's order)", mismatches(hovered, hover3, topT(3), topT(3) + T.pitch) === 0);
 const clean = new DiskMenuScene(disk1, strings);
-clean.openScenarioList(names, false);
+clean.openScenarioList(names);
 hover.update(idleInput(0, 0));
 check("moving off the rows restores the rest picture (the bar is gone)", hover.screen.pixels.every((v, i) => v === clean.screen.pixels[i]));
 

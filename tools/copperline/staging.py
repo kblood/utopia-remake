@@ -126,6 +126,25 @@ class Stager:
         self._add(row + 0xC, 1, 2, f"finished count of {what}")
         self.write(word, (0x1400 | tile).to_bytes(2, "big"), f"map word of {what}")
 
+    def building(self, tile: int, type_index: int, x: int, y: int) -> None:
+        """Any finished building, 1x1 or 2x2 (tiles $48..$5F come in fours), as `gun:`. A tank may stand on its cell (teleporter)."""
+        row, parts = 0x131E2 + 18 * type_index, ((0, 0), (1, 0), (0, 1), (1, 1)) if 0x48 <= tile <= 0x5F else ((0, 0),)
+        flags = self.m.read(0x16408 + tile, len(parts))  # the running program's own flag byte per tile ($6A8C)
+        cells = [self.cell(x + dx, y + dy)[0] for dx, dy in parts]
+        for word in cells:
+            if self.m.word(word) & 0x1400:
+                raise HarnessError(f"building {tile:#x}: cell {x},{y} is taken (map word ${self.m.word(word):04X})")
+        at = next((a for a in range(OBJECTS, FLAGS, 8) if self.m.word(a) == 0), None)
+        if at is None:
+            raise HarnessError("no free object record")
+        self.write(at, bytes([0, tile, 0, 0xFF, x, y, 0, 0]), f"finished building ${tile:02X} on {x},{y}")
+        self._add(0x142C2, 1, 2, "object count")
+        self._add(row + 0xA, 1, 2, f"active count of type {type_index}")
+        self._add(row + 0xC, 1, 2, f"finished count of type {type_index}")
+        for n, word in enumerate(cells):
+            keep = self.m.word(word) & 0xE800
+            self.write(word, (keep | flags[n] << 8 | tile + n).to_bytes(2, "big"), f"map word of building ${tile:02X}")
+
     def spawn(self, x: int, y: int, level: int, entry: int, count: int) -> None:
         """Queue `count` copies of a wave entry in the group the spawner $1187C handles next; its cells are x..x+7,y."""
         self.cell(x + 7, y)

@@ -292,12 +292,14 @@ export class Builder {
   }
 
   // $72C0: the object record whose origin cell is (x, y) (a 2x2 building is found through
-  // any of its four cells), or -1.
-  findObject(x: number, y: number): number {
-    const id = this.world.cells[this.cellIndex(x, y)] & TILE_ID_MASK;
+  // any of its four cells), or -1. The original takes the tile id from the map word A6 points at and the coordinates from
+  // `$142BA/$142BC`; `at` names the A6 cell when it is not (x, y) (see `demolish`).
+  findObject(x: number, y: number, at: { x: number; y: number } = { x, y }): number {
+    const id = this.world.cells[this.cellIndex(at.x, at.y)] & TILE_ID_MASK;
     let ox = x;
     let oy = y;
-    if (id >= 0x62 || id === SITE_TILE) return -1; // $72CE, $732E: sites are looked up by $753C (findSite)
+    // $72CE, $732E (a construction site is looked up by $753C, `findSite`), $7334 (cleared ground): before the record scan
+    if (id >= 0x62 || id === SITE_TILE || id === TILE_CLEARED) return -1;
     if (id >= 0x48 && id < 0x60) {
       const part = (id - 0x48) & 3;
       ox -= part & 1;
@@ -338,12 +340,15 @@ export class Builder {
   // reaches: the record's origin, plus the other three cells of a 2x2 footprint (origin, x+1, (x+1,y+1), (x,y+1): the
   // type's first-word size is not 1). Clearing ground, cancelling a construction site (`$74FE`) and every refusal leave it
   // empty. `$12332` (`Sim.bomb`) calls `$1237C` once per listed cell; a plain click (`$7372` alone) never does.
-  demolish(x: number, y: number, blast?: [number, number][], bombing = false): boolean {
-    const cellId = this.world.cells[this.cellIndex(x, y)] & TILE_ID_MASK;
-    const slot = cellId === SITE_TILE ? this.findSite(x, y) : this.findObject(x, y);
+  //
+  // `at` is the cell of the map word in A6, (x, y) for every caller but the kamikaze (`Sim.bomb`): the tile tests ($72C0, $7378)
+  // and the ground clearing use it, both record lookups ($72C0, $753C) use (x, y) = `$142BA/$142BC`.
+  demolish(x: number, y: number, blast?: [number, number][], bombing = false, at: { x: number; y: number } = { x, y }): boolean {
+    const cellId = this.world.cells[this.cellIndex(at.x, at.y)] & TILE_ID_MASK;
+    const slot = cellId === SITE_TILE ? this.findSite(x, y) : this.findObject(x, y, at);
     if (slot < 0) {
       if (cellId === 0x61 || (cellId >= 0x94 && cellId <= 0x9b) || cellId === TILE_CLEARED) {
-        this.writeBuilding(0x9e, x, y, 1);
+        this.writeBuilding(0x9e, at.x, at.y, 1);
         return true;
       }
       this.say(MSG.demolishRefused);

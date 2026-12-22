@@ -121,9 +121,26 @@ export abstract class PanelScene implements ScreenScene {
     return "running";
   }
 
+  // True while the number entry reads the key cell.
+  protected get readsKeys(): boolean {
+    return this.modal;
+  }
+
+  /** The pointer is off while a number is typed (`$5130`), and in the market's result pause. */
+  get pointerHidden(): boolean {
+    return this.modal;
+  }
+
+  // Only the number entry `$5110` reads and clears the key cell `$161A0` (`$515A`). The window loops leave it alone, so without an
+  // entry the batch stays in `input.keys` and the map's dispatcher `$15B4A` gets its last key after the window closes.
   update(input: Input): "running" | "close" {
-    const keys = input.keys ? input.keys.slice() : [];
-    if (input.keys) input.keys.length = 0;
+    const reading = this.readsKeys;
+    const result = this.step(input, reading ? (input.keys?.splice(0) ?? []) : []);
+    if (!reading && this.readsKeys && input.keys) input.keys.length = 0; // the entry opened: `$515A` clears what was in the cell
+    return result;
+  }
+
+  private step(input: Input, keys: string[]): "running" | "close" {
     this.pointer.update(input);
     const p = this.pointer;
     if (this.councilMode) return this.updateCouncil(input);

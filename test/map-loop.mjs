@@ -72,6 +72,7 @@ if (!fs.existsSync(disk1Path) || !fs.existsSync(disk2Path)) {
   const { restoreMapBackground } = await import("../dist/game/map-background.js");
   const { decodePicture, PICTURES } = await import("../dist/data/picture.js");
   const { Screen } = await import("../dist/gfx/screen.js");
+  const { SFX } = await import("../dist/audio/sfx.js");
   const { ObjectLayer } = await import("../dist/game/objects.js");
   const { UNIT_BASIC } = await import("../dist/game/units.js");
 
@@ -170,9 +171,9 @@ if (!fs.existsSync(disk1Path) || !fs.existsSync(disk2Path)) {
 
   {
     const flatId = mapTiles.findIndex((tile) => tile.rows <= 16) + 1;
-    const makeLayer = (withNeighbour) => {
+    const makeLayer = (withNeighbour, drawTile = () => {}) => {
       const cells = new Uint16Array(100 * 75).fill(flatId);
-      const layer = new ObjectLayer(sprites, mapTiles, cells, () => {});
+      const layer = new ObjectLayer(sprites, mapTiles, cells, drawTile);
       if (withNeighbour) {
         const tank = layer.units.spawn(UNIT_BASIC, 48, 33, 1); // view cell (1,0), facing 1 repaints (+1,0)
         tank.dx = 1; // any non-zero sub-cell offset activates the neighbour redraw
@@ -187,6 +188,23 @@ if (!fs.existsSync(disk1Path) || !fs.existsSync(disk2Path)) {
     const unclaimedPhase = phaseFor(makeLayer(false));
     const claimedPhase = phaseFor(makeLayer(true));
     check("hover on a neighbour-repainted cell does not toggle the selection blink bit", claimedPhase === 0 && unclaimedPhase === 1, `claimed=${claimedPhase} unclaimed=${unclaimedPhase}`);
+
+    // `$66C8`-`$66DC`: `$65DC` has already stepped to the next painter cell, so a neighbour drawn while the pointer is on THAT cell
+    // advances the blink bit and shows the selection tile when the bit was clear.
+    const { PAINTER_CELLS } = await import("../dist/game/draw-list.js");
+    const next = PAINTER_CELLS[PAINTER_CELLS.findIndex((c) => c.vx === 1 && c.vy === 0) + 1];
+    const redraw = (withNeighbour, cell, start) => {
+      let toggles = 0, value = start;
+      const phase = { get value() { return value; }, set value(v) { toggles++; value = v; } };
+      const painted = [];
+      makeLayer(withNeighbour, (tile, x, bottomY) => painted.push({ tile, x, bottomY })).drawMap(new Screen(), 47, 33, { vx: cell.vx, vy: cell.vy, phase });
+      return { toggles, value, painted };
+    };
+    const plain = redraw(false, next, 0), moving = redraw(true, next, 0), other = redraw(true, { vx: 5, vy: 5 }, 0);
+    check("a neighbour redraw with the pointer on the next painter cell toggles the blink bit once more", plain.toggles === 1 && moving.toggles === 2 && other.toggles === 1, `next ${next.vx},${next.vy}: ${plain.toggles} ${moving.toggles} ${other.toggles}`);
+    const at20 = (r) => r.painted.filter((d) => d.x === 144 && d.bottomY === plain.painted.find((q) => q.x === 144)?.bottomY).map((d) => mapTiles.indexOf(d.tile));
+    const clear = at20(moving), set = at20(redraw(true, next, 1));
+    check("that neighbour is the selection tile (58) when the bit was clear, its own tile otherwise", clear.join() === "58" && set.join() === String(flatId - 1), `${clear} / ${set}`);
   }
 
   // ---- 4. MapScene: the wiring ------------------------------------------------------------------------------------
@@ -253,7 +271,7 @@ if (!fs.existsSync(disk1Path) || !fs.existsSync(disk2Path)) {
       ticks(highlighted, hover);
       const equalPixels = (a, b) => a.length === b.length && a.every((pixel, i) => pixel === b[i]);
       check("first hovered redraw uses the normal tile from initial $156A9 bit 1", equalPixels(highlighted.screen.pixels, normal.screen.pixels));
-      check("map pointer state selects the cell-hover graphic only while a cell is under the pointer", highlighted.pointerUsesCellHover && !normal.pointerUsesCellHover);
+      check("no pointer is drawn over a map cell ($2FE8-$2FFC), the arrow elsewhere", highlighted.pointerHidden === true && normal.pointerHidden === false);
       ticks(highlighted, hover);
       check("second hovered redraw substitutes cursor descriptor 58", equalPixels(highlighted.screen.pixels, cursorTile.screen.pixels));
       ticks(highlighted, hover);
@@ -304,7 +322,8 @@ if (!fs.existsSync(disk1Path) || !fs.existsSync(disk2Path)) {
       check("build command press does not open the menu yet", !m.controls.menuVisible);
       ticks(m, 4, idle);
       check("build menu opens from the build command", m.controls.menuVisible);
-      check("build-menu modal state selects the arrow pointer instead of the cell-hover graphic", !m.pointerUsesCellHover);
+      m.update({ ...idle, pointerX: 120, pointerY: 30 });
+      check("the arrow stays visible over a cell while the build menu is open", m.pointerHidden === false);
       const sub = m.objects.units.clock.sub;
       m.world.state.setByte(A.frameCountdown, 20);
       m.world.state.setByte(A.pending, m.world.state.byte(A.pending) | 0x10);
@@ -483,8 +502,8 @@ if (!fs.existsSync(disk1Path) || !fs.existsSync(disk2Path)) {
       // Scroll arrows (STATIC trace, 2026-11-12, no emulator run): `$158CA` -> `$15940` runs on a left press event, and
       // `$1596A` sets the latch only for a press edge that hits an arrow. The latch repeats the press on every held poll;
       // a poll with the left button up clears it. A drag from off the arrow onto it has no press edge, so it does nothing.
-      // A right press edge on an arrow (`$15F44` -> `$15A28` step 6) scrolls once, sets no latch and never repeats, and
-      // runs before the build-mode exit. Each step is one whole pass (4 video updates): presses are seen at pass ends.
+      // A right event on an arrow (`$15F44` -> `$15A28` step 6) scrolls by 6 and sets no latch, but `$158BA` clears bit 6 after
+      // the action, so a held right button is a new event on every pass (re-traced 2026-12-22). It runs before the build-mode exit. Each step is one whole pass (4 video updates): presses are seen at pass ends.
       const away = { ...idle, leftButton: true, pointerX: 20, pointerY: 20 };
       const onArrow = { ...idle, leftButton: true, pointerX: 250, pointerY: 141 };
       const up = { ...idle, pointerX: 250, pointerY: 141 };
@@ -523,16 +542,90 @@ if (!fs.existsSync(disk1Path) || !fs.existsSync(disk2Path)) {
         ticks(m, 4, rightOn);
         check("right press on arrow: scrolls once by 6", m.scrollX === 53, `x=${m.scrollX}`);
         ticks(m, 8, rightOn);
-        check("right hold on arrow: no repeat (the right button is an event only on a new press)", m.scrollX === 53, `x=${m.scrollX}`);
+        check("right hold on arrow: 6 more cells on every pass ($158BA clears bit 6)", m.scrollX === 65, `x=${m.scrollX}`);
         ticks(m, 4, idle);
+        check("right release: the scrolling stops", m.scrollX === 65, `x=${m.scrollX}`);
         ticks(m, 4, rightOn);
-        check("right re-press on arrow: a new press scrolls by 6 again", m.scrollX === 59, `x=${m.scrollX}`);
+        check("right re-press on arrow: scrolls by 6 again", m.scrollX === 71, `x=${m.scrollX}`);
+      }
+      {
+        // `$15896` tests the left bit first: with both buttons down there is no right action.
+        const m = scene();
+        ticks(m, 12, { ...rightOn, leftButton: true, pointerX: 20, pointerY: 20 });
+        ticks(m, 4, { ...rightOn, leftButton: true });
+        check("both buttons held: no right scroll while the left is down", m.scrollX === 47, `x=${m.scrollX}`);
+      }
+      {
+        // A right hold over a cell in build mode: the first pass leaves the mode, the next one picks at the pointer.
+        const m = scene();
+        const picks = [];
+        m.onPick = (x, y) => picks.push([x, y].join());
+        m.controls.mode = "build";
+        const overCell = { ...idle, rightButton: true, pointerX: 120, pointerY: 60 };
+        ticks(m, 4, overCell);
+        check("right hold in build mode: the first pass only leaves the mode", m.controls.mode === "select" && picks.length === 0, picks.join(";"));
+        ticks(m, 8, overCell);
+        check("right hold: each following pass picks at the pointer", picks.join(";") === "120,60;120,60", picks.join(";"));
+        ticks(m, 8, idle);
+        check("right hold: no pick after the release", picks.length === 2);
+      }
+      {
+        // A right press while the left is held repeats the cell action once (`$158CA` on the second event).
+        const m = scene();
+        const cells = [];
+        m.controls.onSelect = (x, y) => cells.push([x, y].join());
+        const left = { ...idle, leftButton: true, pointerX: 120, pointerY: 60 };
+        ticks(m, 8, left);
+        const first = cells.length;
+        ticks(m, 8, { ...left, rightButton: true });
+        check("right press with the left held on a cell: the cell action runs once more", first === 1 && cells.length === 2 && cells[0] === cells[1], cells.join(";"));
       }
       {
         const m = scene();
         ticks(m, 4, rightAway);
         ticks(m, 4, rightOn);
-        check("right drag onto arrow: no press edge on the arrow, no scroll", m.scrollX === 47, `x=${m.scrollX}`);
+        check("right drag onto arrow: the held button scrolls there on the next pass", m.scrollX === 53, `x=${m.scrollX}`);
+      }
+      {
+        // The marker flag `$144B3` is read in select mode only (`$158F6`, `$15914`): build and demolish clicks leave it armed.
+        const m = scene();
+        const pin = () => m.objects.markers[0].y !== 0xff;
+        const placed = [];
+        m.controls.builder.place = (_sel, x, y) => placed.push([x, y].join());
+        m.controls.onMarkerButton();
+        m.controls.mode = "build";
+        m.controls.selection = { tile: 0x45, type: 22 };
+        const onCell = { ...idle, leftButton: true, pointerX: 120, pointerY: 60 };
+        ticks(m, 4, onCell);
+        ticks(m, 4, idle);
+        check("armed marker: a build-mode click builds and sets no pin", placed.length === 1 && !pin() && m.markerMode.armed);
+        m.controls.mode = "select";
+        ticks(m, 4, onCell);
+        check("armed marker: the first select-mode click sets the pin and disarms", pin() && !m.markerMode.armed);
+      }
+      {
+        // `$4126`-`$414C`: the finished-ship loop runs inside `$99C4`: 4 clicks, 11 VBL waits after each. No poll or pass meanwhile.
+        for (const ships of [1, 2]) {
+          const m = scene();
+          const clicks = [];
+          let update = 0;
+          m.playSfx = (id) => { if (id === SFX.CLICK) clicks.push(update); };
+          const s = m.world.state;
+          let queued = ships;
+          const original = m.sim.runAfterVblWait.bind(m.sim);
+          m.sim.runAfterVblWait = () => { original(); while (queued > 0) { queued--; m.sim.effect("launch", 53, 36); } };
+          while (m.launchWait === 0 && update < 50) { m.update(idle); update++; }
+          const passes = m.loop.passes, x = m.scrollX, count = s.byte(A.frameCountdown);
+          const wait = 44 * ships;
+          for (let i = 0; i < wait - 1; i++) { m.update({ ...idle, leftButton: true, pointerX: 250, pointerY: 141 }); update++; }
+          check(`${ships} finished ship(s): no pass and no input for ${wait - 1} VBLs`, m.loop.passes === passes && m.scrollX === x && m.launchWait === 1, `passes ${m.loop.passes - passes} wait ${m.launchWait}`);
+          check(`${ships} finished ship(s): the day countdown runs on`, (count - s.byte(A.frameCountdown) + 180) % 90 === (wait - 1) % 90, `${count} -> ${s.byte(A.frameCountdown)}`);
+          check(`${ships} finished ship(s): ${4 * ships} clicks, 11 VBLs apart`, clicks.length === 4 * ships && clicks.every((c, i) => i === 0 || c - clicks[i - 1] === 11), clicks.map((c) => c - clicks[0]).join());
+          m.update({ ...idle, leftButton: true, pointerX: 250, pointerY: 141 }); update++;
+          check(`${ships} finished ship(s): the held poll runs when the wait ends`, m.scrollX === x + 1, `x ${x} -> ${m.scrollX}`);
+          ticks(m, 4);
+          check(`${ships} finished ship(s): passes go on afterwards`, m.loop.passes === passes + 1);
+        }
       }
       {
         // `$15F44` tests the arrows before `$15EF0` leaves build mode, so a right press on an arrow scrolls and keeps the mode.
@@ -1737,10 +1830,9 @@ if (!fs.existsSync(disk1Path) || !fs.existsSync(disk2Path)) {
       }
     }
 
-    // ---- 7i. Expiry while the build menu is open: the menu's exit frame must not show the expired line ----
-    // The modal frame is drawn from the persistent buffer and `controls.draw` covers the glyph rows, so the modal frame itself was
-    // clean; but the exit (`modalAtStart` branch) rebuilds the frame from the buffer, which kept the line until this slice (one
-    // displayed update of stale glyph rows, 145 pixels, measured 2026-11-13). `$558A` writes both bitmaps, so the exit frame has none.
+    // ---- 7i. The line and log timers stand still while the build menu is open (`$2C68`-`$2C70`, re-traced 2026-12-22) ----
+    // With `$156A8` bit 4 set the VBL handler skips `$2CAA` as well as the day countdown, so a line cannot expire under the menu. It
+    // comes back with the frames it had left, and expires cleanly after the exit.
     {
       const LINE = 84;
       const press = { leftButton: true, rightButton: false, pointerX: 272, pointerY: 63, keys: [] };
@@ -1757,19 +1849,22 @@ if (!fs.existsSync(disk1Path) || !fs.existsSync(disk2Path)) {
       }
       check("line and menu: the build menu opens while the line shows", a.controls.menuVisible && a.messages.lineShowing && !b.messages.lineShowing);
       a.update(quiet); b.update(quiet);
-      check("line and menu: the line is drawn in the modal frame before it expires (the check can fail)", !same(band(a.screen.pixels), band(b.screen.pixels)));
-      let waited = 0;
-      while (a.messages.lineShowing && waited < 400) { a.update(quiet); b.update(quiet); waited++; }
-      check("line and menu: the line expires while the menu stays open", !a.messages.lineShowing && a.controls.menuVisible);
-      check("line and menu: the expiry's modal frame has no line in rows 159..165", same(band(a.screen.pixels), band(b.screen.pixels)));
+      check("line and menu: the menu panel covers the line rows (it is drawn over the displayed bitmap)", same(band(a.screen.pixels), band(b.screen.pixels)));
+      a.messages.push(143);
+      const frozen = JSON.stringify([a.messages.inspect().lineFramesLeft, a.messages.inspect().logIdleFrames]);
+      for (let i = 0; i < 600; i++) { a.update(quiet); b.update(quiet); }
+      check("line and menu: 600 updates in the menu tick neither the line nor the log", JSON.stringify([a.messages.inspect().lineFramesLeft, a.messages.inspect().logIdleFrames]) === frozen && a.controls.menuVisible, frozen);
       for (let i = 0; i < 4; i++) { a.update(exitPress); b.update(exitPress); }
       for (let i = 0; i < 10 && a.controls.menuVisible; i++) { a.update(quiet); b.update(quiet); }
       check("line and menu: the menu exit ran (modal exit frame)", !a.controls.menuVisible && !b.controls.menuVisible);
-      check("line and menu: the exit frame has no expired line in rows 159..165", same(band(a.screen.pixels), band(b.screen.pixels)));
-      check("line and menu: the exit frame equals the quiet twin across the whole frame", same(a.screen.pixels, b.screen.pixels));
+      check("line and menu: the line is still in the exit frame", a.messages.lineShowing && !same(band(a.screen.pixels), band(b.screen.pixels)));
+      for (let i = 0; i < 520; i++) { a.update(quiet); b.update(quiet); }
+      check("line and menu: both timers run out after the exit", !a.messages.lineShowing && a.messages.inspect().log.length === 0);
+      check("line and menu: after its expiry rows 159..165 equal the quiet twin", same(band(a.screen.pixels), band(b.screen.pixels)));
       const passStart = a.loop.passes;
       while (a.loop.passes === passStart) { a.update(quiet); b.update(quiet); }
-      check("line and menu: the next pass equals the quiet twin across the whole frame", same(a.screen.pixels, b.screen.pixels));
+      const above = (px) => px.slice(0, 159 * 320); // the log panel below keeps its pattern fill
+      check("line and menu: the next pass equals the quiet twin above the message rows", same(above(a.screen.pixels), above(b.screen.pixels)));
     }
 
     // ---- 7c. The key cell is the pointer sampled in the poll's own update (`$14636/37`, units.md, map-rendering.md 7.5) ----
@@ -1871,7 +1966,7 @@ if (!fs.existsSync(disk1Path) || !fs.existsSync(disk2Path)) {
       check("exit residue: the right click leaves the mode select", a.controls.mode === "select");
       const exit52 = row52Of(a.screen.pixels);
       check("exit residue: the exit frame shows the select icon over the picture in row 52 (the held residue is covered or equal)", sameRow(exit52, bottomRowComposite(picture52, 0x39)), `differs ${exit52.filter((v, x) => v !== bottomRowComposite(picture52, 0x39)[x]).length}`);
-      check("exit residue: the held state equals the icon composite over the held preview row", sameRow(Array.from(a.panelBottomRow), bottomRowComposite(preview52, 0x39)));
+      check("exit residue: the held state equals the icon composite over the held preview row", sameRow(Array.from(a.panelBottomRow).slice(16), bottomRowComposite(preview52, 0x39))); // the row is kept from x 256
       let panelDiff = 0;
       for (let y = 22; y <= 29; y++) for (let x = 272; x <= 319; x++) if (a.screen.pixels[y * 320 + x] !== P[y * 320 + x]) panelDiff++;
       check("exit residue: rows 22..29 of the panel are the picture's in the exit frame", panelDiff === 0, `differs ${panelDiff}`);
@@ -1879,6 +1974,26 @@ if (!fs.existsSync(disk1Path) || !fs.existsSync(disk2Path)) {
       check("exit residue: the following pass keeps row 52 as in the exit frame", sameRow(row52Of(a.screen.pixels), exit52));
       check("exit residue: the following pass still shows the select mode", a.controls.mode === "select");
       check("exit residue: nothing outside the panel box and the message band differs from the twin after the next pass", offBandDiff(a.screen.pixels, b.screen.pixels) === 0, `differs ${offBandDiff(a.screen.pixels, b.screen.pixels)}`);
+    }
+
+    // The previews of the 2 x 2 buildings are 64 pixels wide (x 256..319) and reach above row 22. `$6ACE` restores x 256..319, rows 7..51,
+    // so nothing of them is left after the exit (seen in a capture of the original with a player's building sequence).
+    {
+      let tall = 0, wide = 0;
+      const left = [];
+      for (const tileId of [0x48, 0x4c, 0x54, 0x5c]) {
+        const a = fresh((m) => { m.controls.mode = "build"; m.controls.selection = { tile: tileId, type: m.world.findType(tileId) }; }, 100), b = fresh(() => {}, 100);
+        const count = (rows, cols) => { let n = 0; for (let y = rows[0]; y <= rows[1]; y++) for (let x = cols[0]; x <= cols[1]; x++) if (a.screen.pixels[y * 320 + x] !== b.screen.pixels[y * 320 + x]) n++; return n; };
+        passWith(a, quiet); passWith(b, quiet);
+        if (count([8, 21], [256, 319]) > 0) tall++;
+        if (count([22, 51], [256, 271]) > 0) wide++;
+        passWith(a, at(false, 20, 20, true)); passWith(b, quiet);
+        left.push(count([8, 51], [256, 319]));
+        passWith(a, quiet); passWith(b, quiet);
+        left.push(count([8, 51], [256, 319]));
+      }
+      check("2 x 2 previews: some reach above row 22 and left of x 272 (the check can fail)", tall > 0 && wide > 0, `${tall} ${wide}`);
+      check("2 x 2 previews: a right click leaves nothing of them in x 256..319, rows 8..51", left.every((n) => n === 0), JSON.stringify(left));
     }
 
     // ---- 10. Demolish button and build-menu commit: row 52 residue through the next pass (Disk.1 static trace) --------------------
@@ -1942,7 +2057,7 @@ if (!fs.existsSync(disk1Path) || !fs.existsSync(disk2Path)) {
         const r = pair(a, b, at(false, 280, 90));
         check("demolish probe: the release sets demolish mode", a.controls.mode === "demolish" && a.controls.selection === null);
         check("demolish probe: the release frame keeps row 52 as held (a transparent $3A adds nothing there)", sameRow(rowOf(a.screen.pixels), held), `differs ${differsIn(rowOf(a.screen.pixels), held, RESIDUE)}`);
-        check("demolish probe: the held state equals the held row", sameRow(Array.from(a.panelBottomRow), held));
+        check("demolish probe: the held state equals the held row", sameRow(Array.from(a.panelBottomRow).slice(16), held));
         check("demolish probe: nothing outside the panel box and the message band differs from the twin", offBandDiff(r.aAfter, r.bAfter) === 0, `differs ${offBandDiff(r.aAfter, r.bAfter)}`);
         const release = frameOf(a);
         passWith(a, quiet);
@@ -1981,7 +2096,7 @@ if (!fs.existsSync(disk1Path) || !fs.existsSync(disk2Path)) {
         modal(a, 272, 139);
         check("commit probe: the exit commits $45 as the build selection", !a.controls.menuVisible && a.controls.mode === "build" && a.controls.selection?.tile === 0x45);
         check("commit probe: the exit frame keeps row 52 as held (a transparent $45 adds nothing there)", sameRow(rowOf(a.screen.pixels), held), `differs ${differsIn(rowOf(a.screen.pixels), held, RESIDUE)}`);
-        check("commit probe: the held state equals the held row", sameRow(Array.from(a.panelBottomRow), held));
+        check("commit probe: the held state equals the held row", sameRow(Array.from(a.panelBottomRow).slice(16), held));
         const exitFrame = frameOf(a);
         passWith(a, quiet);
         check("commit probe: the next pass keeps row 52 held", sameRow(rowOf(a.screen.pixels), held), `differs ${differsIn(rowOf(a.screen.pixels), held, RESIDUE)}`);
@@ -2016,7 +2131,7 @@ if (!fs.existsSync(disk1Path) || !fs.existsSync(disk2Path)) {
         const release = pair(a, b, at(false, 280, 90));
         check("select-mode demolish probe: the release sets demolish mode with no selection", a.controls.mode === "demolish" && a.controls.selection === null);
         check("select-mode demolish probe: the release frame keeps row 52 as the $39 bottom row was held", sameRow(rowOf(a.screen.pixels), held), `differs ${differsIn(rowOf(a.screen.pixels), held, RESIDUE)}`);
-        check("select-mode demolish probe: the held state equals the held row", sameRow(Array.from(a.panelBottomRow), held));
+        check("select-mode demolish probe: the held state equals the held row", sameRow(Array.from(a.panelBottomRow).slice(16), held));
         check("select-mode demolish probe: nothing outside the panel box and the message band differs from the twin", offBandDiff(release.aAfter, release.bAfter) === 0, `differs ${offBandDiff(release.aAfter, release.bAfter)}`);
         const frame = frameOf(a);
         passWith(a, quiet);
@@ -2059,7 +2174,7 @@ if (!fs.existsSync(disk1Path) || !fs.existsSync(disk2Path)) {
         modal(a, 272, 139);
         check("unaffordable-exit probe: the exit leaves select mode with no selection", !a.controls.menuVisible && a.controls.mode === "select" && a.controls.selection === null);
         check("unaffordable-exit probe: the exit frame keeps row 52 as held (a transparent $39 adds nothing there)", sameRow(rowOf(a.screen.pixels), held), `differs ${differsIn(rowOf(a.screen.pixels), held, RESIDUE)}`);
-        check("unaffordable-exit probe: the held state equals the held row", sameRow(Array.from(a.panelBottomRow), held));
+        check("unaffordable-exit probe: the held state equals the held row", sameRow(Array.from(a.panelBottomRow).slice(16), held));
         const exitFrame = frameOf(a);
         passWith(a, quiet);
         check("unaffordable-exit probe: the next pass keeps row 52 held", sameRow(rowOf(a.screen.pixels), held), `differs ${differsIn(rowOf(a.screen.pixels), held, RESIDUE)}`);

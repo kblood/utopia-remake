@@ -33,7 +33,7 @@ import { EFFECT_EXPLOSION, EFFECT_EXPLOSION_HIGH, INVENTION_ADDRESS, INVENTION_G
 import { pickObject, type Pick } from "./orders.js";
 import type { SpriteSet } from "../data/sprites.js";
 import { SFX } from "../audio/sfx.js";
-import { MarkerMode, markerMessageText } from "./screens/markers.js";
+import { MarkerMode, markerMessageText, pressMarkerKey } from "./screens/markers.js";
 import { A } from "./state.js";
 import { Sim, type DestroyedUnit, type SimOptions } from "./sim.js";
 import { eclipseTileView } from "./eclipse-tiles.js";
@@ -49,14 +49,16 @@ const START_X = 47;
 const START_Y = 33;
 // Areas the remake's per-pass overlays use that `$16012` does not restore (see `restoreOverlayAreas`).
 const OVERLAY_MESSAGE_FIRST_ROW = 160;
-const OVERLAY_PANEL_X = 272;
-const OVERLAY_PANEL_FIRST_ROW = 22;
-// The side panel's columns: x 272..319 (48 pixels). Its bottom row is the mode icon / building preview row (52).
-const OVERLAY_PANEL_WIDTH = 48;
+const OVERLAY_PANEL_X = 272; // the command-button columns
+// The side preview's own area, `$6ACE`: x 256..319, rows 7..51 (`$138` = row 7, byte 32; 45 rows of 8 bytes). A 2 x 2 building's preview is
+// 64 pixels wide and reaches above row 22. Row 7 is left out here: it holds the last row of the quality-of-life text, which `$6ACE` runs
+// over once per mode change while the remake restores in every pass; no preview reaches it.
+const PREVIEW_AREA: { x: number; width: number; firstRow: number } = { x: 256, width: 64, firstRow: 8 };
 const ANIMATED_FLAG = 0x400;
 const A_POWER_LEVEL = 0x144c8;
 const LAST_INVENTION = 0x1447a; // word: string index of the last announced invention's name
-// A finished ship is announced by four button clicks, 11 frames apart ($4128-$414C).
+// A finished ship is announced by four button clicks with a wait of 11 VBLs after each ($4126-$414C). The routine runs inside the
+// monthly work of `$99C4`, so the main loop stands still for the 44 VBLs of every ship.
 const LAUNCH_CLICKS = 4;
 const CLICK_FRAMES = 11;
 
@@ -147,10 +149,10 @@ export class MapScene {
   private readonly logPattern: Uint8Array;
   private readonly screenBuffers: [Uint8Array, Uint8Array];
   private activeScreenBuffer = 0;
-  // The bottom row (row 52, x 272..319) as the original's bitmaps hold it. Only `$6B10` writes it (masked, opaque tile pixels), and
+  // The bottom row (row 52, x 256..319) as the original's bitmaps hold it. Only `$6B10` writes it (masked, opaque tile pixels), and
   // `$6ACE` and `$16012` do not restore it, so it keeps the pixels of earlier mode tiles and building previews (map-rendering.md
   // section 9). Set from the picture at setup and read back from the presented frame after each panel draw (`keepPanelBottomRow`).
-  private panelBottomRow: Uint8Array = new Uint8Array(OVERLAY_PANEL_WIDTH);
+  private panelBottomRow: Uint8Array = new Uint8Array(PREVIEW_AREA.width);
   private readonly cells: Uint16Array;
   private readonly state: World["state"];
   readonly sim: Sim;
@@ -189,22 +191,24 @@ export class MapScene {
   // it); the browser deviates here on purpose: a press seen in any update since the last poll counts as down.
   private sawLeft = false;
   private sawRight = false;
+  // The right button at the last update. Only a press that began since the last poll is kept for the next one: a held right button
+  // repeats every pass (`$158BA`), so keeping an ended hold would add an action.
+  private rightAtUpdate = false;
   private lightWasDown = false;
-  private rightWasDown = false;
   // `$156A9` bit 0, the press latch of the scroll arrows (`$1596A`): a left press on an arrow sets it, it stays set while the
   // left button is held (the original repeats the press every pass), and a poll with the left button up clears it (`$50BE`).
   private scrollLatch = false;
   private leftWasDown = false;
   private suppressButtonsUntilRelease = false;
-  private clicksLeft = 0; // button clicks still to play for a finished ship
-  private clickWait = 0;
+  private launchWait = 0; // VBLs the main loop still waits for finished ships ($4126-$414C); a click falls on every 11th
+  private passHeld = false; // a completed pass whose poll waits for launchWait
   private onPick: (px: number, py: number) => void = () => {};
   private onWindowKey: (key: string) => void = () => {};
   private readonly lightIcons: Uint8Array[];
   private checkpointRecorder: CheckpointRecorder | null = null;
 
-  /** `$2FBA` selects the cell-hover pointer while the map's current hit test names a cell outside a modal menu. */
-  get pointerUsesCellHover(): boolean {
+  /** `$2FE8`-`$2FFC`: over a map cell and outside a modal menu no pointer is drawn; only the blinking selection tile shows. */
+  get pointerHidden(): boolean {
     return this.hoverViewCell !== null && !this.controls.menuVisible;
   }
 
@@ -224,7 +228,7 @@ export class MapScene {
     private readonly disk: Uint8Array,
     tiles: Tile[],
     world: World,
-    strings: GameStrings,
+    private readonly strings: GameStrings,
     options: MapSceneOptions = {},
     restored?: RestoredParts,
   ) {
@@ -249,9 +253,9 @@ export class MapScene {
     const simHooks: Omit<SimOptions, "rng" | "hardware"> = {
       // `$7372` only. Whether the demolition is a blast belongs to the caller: `Sim.bomb` (`$12332`) asks for one `explosion`
       // effect per returned footprint cell (`blastCell`), the mine collapse (`$11090`) calls `$7372` alone and stays silent.
-      demolishAt: (x, y, bombing = false) => {
+      demolishAt: (x, y, bombing = false, at = { x, y }) => {
         const footprint: [number, number][] = [];
-        builder.demolish(x, y, footprint, bombing);
+        builder.demolish(x, y, footprint, bombing, at);
         return footprint;
       },
       destroyUnit: () => this.destroyFirstUnit(),
@@ -306,7 +310,7 @@ export class MapScene {
       if (!this.objects) return false;
       const result = this.markerMode.click(this.objects, x, y);
       if (!result) return false;
-      if (result.pin) this.messages.pushText(markerMessageText(strings, result.pin));
+      if (result.pin) this.messages.pushText(markerMessageText(strings, result.pin, result.message));
       else this.messages.push(result.message);
       // `$311E` draws its message ($71/$72, or $70 with all pins in use) at once: `$551A`/`$552C` from the poll.
       this.controls.markMessageLineChanged();
@@ -320,7 +324,7 @@ export class MapScene {
     this.lightIcons = readLightIcons(disk);
     decodePicture(disk, PICTURES.main, this.screen);
     this.initialPicture = this.screen.pixels.slice();
-    this.panelBottomRow = this.initialPicture.slice(MODE_ICON.bottomRow * SCREEN_WIDTH + OVERLAY_PANEL_X, MODE_ICON.bottomRow * SCREEN_WIDTH + OVERLAY_PANEL_X + OVERLAY_PANEL_WIDTH);
+    this.panelBottomRow = this.initialPicture.slice(MODE_ICON.bottomRow * SCREEN_WIDTH + PREVIEW_AREA.x, MODE_ICON.bottomRow * SCREEN_WIDTH + PREVIEW_AREA.x + PREVIEW_AREA.width);
     this.logPattern = logPanelPattern(this.initialPicture);
     // The original copies the decoded picture to both bitmaps at `$2B1A`, then restores selected regions once per pass
     // while preserving untouched pixels in each bitmap (`$16012`).
@@ -476,7 +480,11 @@ export class MapScene {
   // from the bombed building cells, through "explosion".
   private simEffect(kind: string, x: number, y: number): void {
     if (kind === "explosion") this.blastCell(x, y, 0, false);
-    else if (kind === "launch") this.clicksLeft = LAUNCH_CLICKS; // the ship is complete ($4128): four clicks, not the launch sound
+    else if (kind === "launch") {
+      // The ship is complete ($4126): four clicks, not the launch sound. Each ship of the month runs the whole loop ($ACBE).
+      if (this.launchWait === 0) this.playSfx(SFX.CLICK);
+      this.launchWait += LAUNCH_CLICKS * CLICK_FRAMES;
+    }
     // "focus" ($11432): Sim.alerts stores the view bookmark and lights the second warning light.
   }
 
@@ -562,7 +570,8 @@ export class MapScene {
     if (this.objects && /^[1-8]$/.test(key)) {
       const cell = this.controls.pickCell(input.pointerX, input.pointerY);
       if (cell) {
-        this.messages.push(this.objects.toggleMarker(Number(key), cell.x, cell.y) === "placed" ? 0x71 : 0x72);
+        const result = pressMarkerKey(this.objects, Number(key), cell.x, cell.y);
+        this.messages.pushText(markerMessageText(this.strings, result.pin!, result.message));
         this.controls.markMessageLineChanged();
       }
     }
@@ -574,20 +583,13 @@ export class MapScene {
     return pickObject(this.objects, this.sim.fleet.ships, this.scrollX, this.scrollY, px, py, this.controls.pickCell(px, py));
   }
 
-  // The four clicks of a finished ship, one every 11 frames.
-  private playClicks(): void {
-    if (this.clicksLeft <= 0 || --this.clickWait > 0) return;
-    this.playSfx(SFX.CLICK);
-    this.clicksLeft--;
-    this.clickWait = CLICK_FRAMES;
+  /** The marker flag `$144B3` is cleared (`$311E`, from the overview's preview click). */
+  disarmMarker(): void {
+    this.markerMode.armed = false;
   }
 
   private arrowAt(px: number, py: number): Arrow | undefined {
     return ARROWS.find((a) => px >= a.x0 && px <= a.x1 && py >= a.y0 && py <= a.y1);
-  }
-
-  private onArrow(px: number, py: number): boolean {
-    return this.arrowAt(px, py) !== undefined;
   }
 
   private scroll(dx: number, dy: number, step: number): void {
@@ -608,10 +610,13 @@ export class MapScene {
     this.controls.takeBuildPreviewCleared();
     this.foldKeys(input);
     const modalAtStart = this.controls.menuVisible;
-    const immediatePass = !modalAtStart && this.loop.immediatePassPending;
+    // `$413E`: the finished-ship loop waits for VBLs inside `$99C4`. The countdowns run on; no pass, draw or poll does.
+    const waiting = this.launchWait > 0;
+    const immediatePass = !modalAtStart && !waiting && this.loop.immediatePassPending;
     if (!modalAtStart) this.modalCheckpointUpdates = 0;
     this.sawLeft ||= input.leftButton;
-    this.sawRight ||= input.rightButton;
+    this.sawRight ||= input.rightButton && !this.rightAtUpdate;
+    this.rightAtUpdate = input.rightButton;
     let completed = false;
     let passBoundary = false;
     if (immediatePass) {
@@ -622,7 +627,7 @@ export class MapScene {
     } else {
       // `$2C34`: countdown / gun latch run at VBL, except while the original dialog/build-menu freeze is active.
       this.sim.countFrame(modalAtStart);
-      passBoundary = this.loop.vbl(!modalAtStart);
+      passBoundary = this.loop.vbl(!modalAtStart && !waiting);
     }
     if (this.controls.menuVisible) {
       // `$B3D8` repeatedly calls `$50B2` without a VBL wait. The browser receives input once per video update, so poll the
@@ -633,10 +638,7 @@ export class MapScene {
       this.sawLeft = false;
       this.sawRight = false;
       if (!this.controls.menuVisible) this.loop.resumeAfterVbls(this.controls.mode === "build" ? MENU_EXIT_VBLS.pending : MENU_EXIT_VBLS.nothing);
-      // The exit's prompt line is posted in this update and drawn in this update (presentMessageLine, below). The remake ticks the
-      // line timer in messages.update() of this same update, but a poll-posted line is first ticked on the next update (the draw
-      // comes before its first tick). The hold makes the exit's line match that: 200 frames, first tick on the next update.
-      if (!this.controls.menuVisible && this.controls.peekMessageLineChanged()) this.messages.holdLineTick();
+      // The exit's prompt line is posted and drawn in this update (presentMessageLine, below); its timer first ticks on the next one.
       // Modal callbacks are diagnostic samples only. Do not advance MainLoop's simulation phase or pass count.
       this.modalCheckpointUpdates++;
     } else if (passBoundary) {
@@ -646,8 +648,9 @@ export class MapScene {
     // A pass-time line is posted before its pass's draw (`$551A` sets 200 at the draw, and the VBL decrement comes after it), so
     // the update that splices it skips its one tick (Messages.holdLineTick). Log messages and other lines are unchanged.
     if (this.spliceSimMessages().line) this.messages.holdLineTick();
-    this.playClicks();
-    const lineExpired = this.messages.update();
+    if (waiting && --this.launchWait > 0 && this.launchWait % CLICK_FRAMES === 0) this.playSfx(SFX.CLICK);
+    // `$2C68`-`$2C70`: with the build menu open (`$156A8` bit 4) the VBL skips the line and log countdowns as well as the day's.
+    const lineExpired = modalAtStart ? false : this.messages.update();
     // Pointer selection is sampled every browser update; map selection highlighting is painted only on a completed pass.
     const pointedCell = this.controls.menuVisible ? null : this.controls.pickCell(input.pointerX, input.pointerY);
     this.hoverViewCell = pointedCell ? { vx: pointedCell.x - this.scrollX, vy: pointedCell.y - this.scrollY } : null;
@@ -689,6 +692,10 @@ export class MapScene {
         this.postWaitChanged = false;
         this.presentMessageBand();
       }
+      this.passHeld = true;
+    }
+    if (this.passHeld && this.launchWait === 0) {
+      this.passHeld = false;
       this.polling = true;
       try {
         this.poll({ ...input, leftButton: input.leftButton || this.sawLeft, rightButton: input.rightButton || this.sawRight });
@@ -789,10 +796,8 @@ export class MapScene {
       if (!isWindowKey(entry)) this.key(entry, input);
       else windowKey = entry;
     }
-    // `$15F44`: a right press edge with the left button up is an event only on a new press. Its arrow test runs before the
-    // build-mode exit (`$15EF0`), so an arrow under the pointer scrolls by 6 and keeps the mode. It sets no latch and never repeats.
-    const rightArrow = !input.leftButton && input.rightButton && !this.rightWasDown ? this.arrowAt(input.pointerX, input.pointerY) : undefined;
-    const used = this.controls.update(input, rightArrow !== undefined);
+    const arrow = this.arrowAt(input.pointerX, input.pointerY);
+    const used = this.controls.update(input, arrow !== undefined, this.scrollLatch);
     // $159CE: a click on the second warning light swaps the view with the stored bookmark.
     if (!used && input.leftButton && !this.lightWasDown && Alerts.hitsBookmark(input.pointerX, input.pointerY)) {
       const target = this.sim.alerts.swapView(this.scrollX, this.scrollY);
@@ -800,18 +805,15 @@ export class MapScene {
       this.scrollY = Math.max(0, Math.min(MAX_SCROLL_Y, target.y));
     }
     this.lightWasDown = input.leftButton;
-    // $15F44: a right click in select mode on something that is not a scroll arrow picks a tank or a ship; while paused
-    // it does nothing ($15F64-$15F82 skip $3EDC).
-    if (!used && input.rightButton && !this.rightWasDown && !this.sim.paused && this.controls.mode === "select" && !this.onArrow(input.pointerX, input.pointerY)) {
-      this.onPick(input.pointerX, input.pointerY);
-    }
-    this.rightWasDown = input.rightButton;
-    if (!used && rightArrow) {
-      this.scroll(rightArrow.dx, rightArrow.dy, 6);
+    if (this.controls.mapEvent === "right") {
+      // `$15F44`: an arrow under the pointer scrolls by 6, before the pause and mode tests. Elsewhere a right click in select mode
+      // picks a tank or a ship; while paused it does nothing ($15F64-$15F82 skip $3EDC). `$158BA` clears the right bit after each
+      // event, so a held right button does this once per pass, also after a drag onto an arrow or after the pass that left build mode.
+      if (arrow) this.scroll(arrow.dx, arrow.dy, 6);
+      else if (!used && !this.sim.paused) this.onPick(input.pointerX, input.pointerY);
     } else if (!used && input.leftButton && this.scrollLatch) {
       // `$158CA` -> `$15940` -> `$15A28` (step 1): a left press event on an arrow. The event is the press edge that set the
       // latch (`$1596A`) or a repeat while the latch holds, so a drag onto an arrow from off it does nothing.
-      const arrow = this.arrowAt(input.pointerX, input.pointerY);
       if (arrow) this.scroll(arrow.dx, arrow.dy, 1);
     }
     if (windowKey !== undefined) this.onWindowKey?.(windowKey);
@@ -932,18 +934,18 @@ export class MapScene {
     return { count: queued.length, line };
   }
 
-  // The panel part of `restoreOverlayAreas`: command-button columns and side preview (x 272..319, rows 22..159), then the `$5DDA` images.
+  // The panel part of `restoreOverlayAreas`: command-button columns and side preview (x 272..319, rows 53..159; x 256..319, rows 8..51), then the `$5DDA` images.
   private restorePanelArea(): void {
     const initial = this.initialPicture;
     const pixels = this.screen.pixels;
-    // Command-button columns and the side preview: x 272..319, rows 22..159. Row 52 (the mode icon / preview bottom row) is not
+    // Command-button columns and the side preview. Row 52 (the mode icon / preview bottom row) is not
     // restored from the picture: `$6ACE` restores rows 7..51 only, so row 52 keeps what `$6B10` left there (`panelBottomRow`).
-    for (let y = OVERLAY_PANEL_FIRST_ROW; y < OVERLAY_MESSAGE_FIRST_ROW; y++) {
+    for (let y = PREVIEW_AREA.firstRow; y < OVERLAY_MESSAGE_FIRST_ROW; y++) {
       if (y === MODE_ICON.bottomRow) continue;
-      const at = y * SCREEN_WIDTH + OVERLAY_PANEL_X;
+      const at = y * SCREEN_WIDTH + (y < MODE_ICON.bottomRow ? PREVIEW_AREA.x : OVERLAY_PANEL_X);
       pixels.set(initial.subarray(at, y * SCREEN_WIDTH + SCREEN_WIDTH), at);
     }
-    pixels.set(this.panelBottomRow, MODE_ICON.bottomRow * SCREEN_WIDTH + OVERLAY_PANEL_X);
+    pixels.set(this.panelBottomRow, MODE_ICON.bottomRow * SCREEN_WIDTH + PREVIEW_AREA.x);
     // After a build-menu exit the original's button column holds the `$5DDA` images (the edge ring differs from the picture;
     // controls.ts `MAP_BUTTON_IMAGE_TABLE`). A static scan of Disk.1 finds no other `$58A0` call with `$5DDA` (the other two
     // loads of `$5DDA` feed `$5756`, a flip), so the images stay for this scene and for a scene a disk-menu route replaces
@@ -951,10 +953,10 @@ export class MapScene {
     if (this.controls.commandButtonImagesFromTable) this.controls.drawCommandButtonImages(this.screen);
   }
 
-  /** Stores the presented frame's row 52 (x 272..319) as the original bitmaps hold it after a `Controls.draw` (`panelBottomRow`). */
+  /** Stores the presented frame's row 52 (x 256..319) as the original bitmaps hold it after a `Controls.draw` (`panelBottomRow`). */
   private keepPanelBottomRow(): void {
-    const first = MODE_ICON.bottomRow * SCREEN_WIDTH + OVERLAY_PANEL_X;
-    this.panelBottomRow = this.screen.pixels.slice(first, first + OVERLAY_PANEL_WIDTH);
+    const first = MODE_ICON.bottomRow * SCREEN_WIDTH + PREVIEW_AREA.x;
+    this.panelBottomRow = this.screen.pixels.slice(first, first + PREVIEW_AREA.width);
   }
 
   /**
@@ -995,20 +997,13 @@ export class MapScene {
    * `$558A` does; in the remake it already equals the picture in every state probed (the map window's restore and the panel restore
    * both use the picture there, and no button or tile reaches it), so only the glyph rows change on screen. Nothing else changes: no
    * timer, pass, RNG, date or loop state, and the log is not touched (its pixels go with the next pass, see Messages.update). Skipped
-   * when a line is showing again in this update (a line posted after the expiry is drawn by its own presentation). While a modal menu is
-   * visible only the persistent buffer is repainted: the modal's frame is its own (drawModal), but the menu's exit rebuilds the frame from
-   * that buffer, so an expiry during the modal must not leave the line in it (the exit frame would show it for one update).
+   * when a line is showing again in this update (a line posted after the expiry is drawn by its own presentation). It never runs while
+   * the build menu is open: the timers are frozen there (`$2C70`).
    */
   private presentLineErase(): void {
     if (this.messages.lineShowing) return;
     const first = LINE_ERASE_BAND.y * SCREEN_WIDTH;
     const band = this.initialPicture.subarray(first, first + LINE_ERASE_BAND.rows * SCREEN_WIDTH);
-    // `$558A` writes both bitmaps. The persistent buffer is what a modal frame and the modal exit are rebuilt from, so it loses the
-    // line even while a modal is visible; otherwise the exit frame shows the expired glyph rows again (measured 2026-11-13: 145 pixels).
-    if (this.controls.menuVisible) {
-      this.screenBuffers[this.activeScreenBuffer].set(band, first);
-      return; // the modal's own frame is already drawn for this update; it is not the picture in these rows
-    }
     this.screen.pixels.set(band, first);
     this.screenBuffers[this.activeScreenBuffer].set(this.screen.pixels);
   }
@@ -1030,7 +1025,7 @@ export class MapScene {
    * (`$164AA`, saved by `$4E40` from rows 7..51 of x 256..319) into both bitmaps before the refusal message, so the building preview
    * is gone in the frame of the click. The restore covers rows 7..51 only, so the preview's bottom row (52) stays on the bitmaps
    * (`panelBottomRow`, kept by the restore and changed only by a later mode tile draw). Presentation only: the picture stands in for the saved
-   * background, and no pass, RNG, money, message timer or simulation state changes. Rows 7..21 and x 256..271 are not touched.
+   * background, and no pass, RNG, money, message timer or simulation state changes. Row 7 is not touched (`PREVIEW_AREA`).
    */
   private presentBuildPreviewCleared(): void {
     if (this.controls.menuVisible) return; // the modal path draws its own frame on the next update
@@ -1047,13 +1042,13 @@ export class MapScene {
    * trace: `$B680` copies the displayed bitmap to the other one (`$5A16`) and draws the panel into the back bitmap; the exit
    * `$B628` redraws the command buttons there, swaps and copies again, so afterwards both bitmaps hold the pre-menu frame.
    * Keeping the menu out of the persistent bitmaps gives that outcome and cannot leave panel pixels in rows 160..191 or in
-   * the button column that no `$16012` region would ever clean.
+   * the button column that no `$16012` region would ever clean. The displayed bitmap already holds the message line and the log, so the
+   * menu frame covers them where it lies over them.
    */
   private drawModal(): void {
     this.syncTileView();
     this.screen.pixels.set(this.screenBuffers[this.activeScreenBuffer]);
     this.controls.draw(this.screen);
-    this.messages.draw(this.screen);
   }
 
   private drawTiles(): void {

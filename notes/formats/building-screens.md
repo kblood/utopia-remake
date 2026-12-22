@@ -200,7 +200,8 @@ is the flip residue described in screens.md ("Window loops").
    If the marker mask `$144B0` = 0 (no pin placed): string `$92` at (92,102). Else the marker pin sprites (types 1-8,
    frame 0, 20 rows) of the placed pins at rect.x0 - 8 / rect.y1, rects `$EE1E` (8 entries: x0 52 + 24n, width 16,
    y 75-100). A click on a placed pin's rect selects it (`$F172`) and shows string `$10B` with the pin digit ('1' + n)
-   in its placeholder at (68,102), the strip (18 bytes wide) erased first; clicks on unplaced pins are ignored.
+   in its placeholder at (68,102), the strip (18 bytes wide, x 64..207) erased first, so
+   the digit's pixels at x 208..209 stay after the next pick (OBSERVED, capture-harness.md section 12); clicks on unplaced pins are ignored.
    Button 8 returns the selected pin (or -1), button 9 returns -1.
 5. Result n >= 0, pin n at pin record `$14540` + 10n (+1 x, +2 y): when the destination cell word & `$7400` != 0
    (bits 10, 12, 13, 14) -> message `$10E`. Otherwise: set bit 14 on the destination and bit 2 in its flag byte;
@@ -255,7 +256,8 @@ and +`$E` = 0 unless the ship is type index 4. [V, static] `$387E` also does `bs
 (a4 from `$497E`; bit 2 = own-ground flag, the same bit a landed own tank uses) and stores that cell's flag pointer at +`$14`.
 The port sets the flag bit in `Fleet.createShip` (before this was missing, so a freshly launched ship on a pad was not seen by
 enemy ground units' scan, enemies.md attack); the reservation is the lazily created landed `ShipExtra` (rx/ry = the cell).
-Four sound pulses in the trace: the port plays four clicks after completion (`LAUNCH_CLICKS` = 4, `CLICK_FRAMES` = 11 in `map.ts`).
+Four sound pulses in the trace: the port plays four clicks after completion (`LAUNCH_CLICKS` = 4, `CLICK_FRAMES` = 11 in `map.ts`) and,
+like the original's wait loop, runs no pass, map draw or input poll for those 44 VBLs per ship (since 2026-12-22).
 Static 2026-11-28: they match the original's loop `$4128-$414C` (four blips; after each, 11 waits on the `$156A8` bit 0 frame flag,
 `$413E-$4148`, of which the first can be met by a flag already set); no audio capture was compared. Resolved statically (2026-11-09, no gameplay effect found): `$381E`/`$387E` leave +`$11` and +`$12` at `$FF` (`st.b`), and since 2026-12-22 the port gives a new landed ship the same `$FF` values (before that next 0 and turn 2; no capture covers the yard-built case). Takeoff `$4152` is reached only from the `beq` at `$41B0` inside the order routine `$41A8`, which writes +`$11` (`move.b d1,$11(a0)`) before that branch, and `$4152` writes +`$12` before anything reads it. The initial values are therefore never read; the climb-end `$4346`, which copies +`$11` into the mode, only runs after such a takeoff.
 String meanings: `$C5` more weapons, `$C6` more ore, `$C7` launch pad needed free, `$C8` no more ships possible.

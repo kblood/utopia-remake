@@ -1,7 +1,7 @@
 // What a second game of one session keeps from the first, and the log clear of the disk-menu exit (src/game/game.ts
 // `carrySessionCells`, `Messages.leaveDiskMenu`). Static trace (Disk.1):
-//   The reset `$866E`-`$87DA` and the scenario load `$8AF4` do not write the random seed `$2EA0`, the spawner cursor `$12A94` or the
-//   weapon bytes `$145A3`-`$145A9`, so a new game goes on with the values of the last one, from the map icon and from the game-over tail.
+//   The reset `$866E`-`$87DA` and the scenario load `$8AF4` do not write the random seed `$2EA0`, the spawner cursor `$12A94`, the
+//   tax copy `$144FC` or the weapon bytes `$145A3`-`$145A9`, so a new game goes on with the values of the last one, from the map icon and from the game-over tail.
 //   `$80AE` (every accepted exit) sets the log idle timer `$14634` to 1; the next VBL and `$15850` empty the log, protected lines too.
 // Needs the user's own Disk.1 / Disk.2 in original/utopia-whdload (read-only); skipped when missing. Run after `npm run build`.
 
@@ -80,13 +80,18 @@ const carried = (sim) => sim.rngState === 418211212 && String(weapons(sim)) === 
 {
   const { game } = playing();
   check("a save is accepted", game.saveToSlot(0) === true);
+  const saved = game.map.sim.state.long(0x144fc);
   game.map.sim.state.setByte(0x145a3, 9);
+  game.map.sim.state.setLong(0x144fc, saved + 7);
+  game.map.sim.aliens.restoreSpawner(5, 0x14); // outside the block a load of the original replaces
   game.openMapDiskMenu();
   check("a load is held", game.loadFromSlot(0, true) === true && game.heldScene !== null);
   check("a load brings its own weapon bytes", String(weapons(game.heldScene.map.sim)) === String(WEAPONS));
   game.openMapDiskMenu();
   game.pickScenario(1);
   check("a scenario picked after a held load keeps the weapon bytes of the load", game.heldScene.map.sim.state.byte(0x145a3) === 3);
+  check("and the tax copy of the load", game.heldScene.map.sim.state.long(0x144fc) === saved);
+  check("but the spawner cursor of the running session", game.heldScene.map.sim.aliens.spawner.cursor === 0x14 && game.heldScene.map.sim.aliens.spawner.groupIndex === 0);
 }
 
 // ---- $80AE ---------------------------------------------------------------------------------------------------------------

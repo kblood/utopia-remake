@@ -19,6 +19,8 @@ export interface ScreenScene {
   // scenes ("overview", "council") replace the whole frame and its palette; when they close they put
   // the gameplay background and palette back into the screen they last drew on.
   draw(screen: Screen): void;
+  // True while the mouse pointer is off: a number entry ($5110 clears $156A8 bit 2) or the market's result pause.
+  readonly pointerHidden?: boolean;
 }
 
 // Positions (map cells) of the unit classes the overview map colours besides own ground units, which it
@@ -55,6 +57,8 @@ export interface ScreenContext {
   // The map's press latch (`$156A9` bit 0, a scroll arrow pressed with the left button, held since): a window opened while it
   // is set starts its `$50B2` poll with it, so a held left button repeats its press each pass (mouse-poll.ts). Absent = clear.
   pressLatch?: () => boolean;
+  // Clears the map's armed marker flag ($144B3): a pin click in the overview preview runs $311E, whose first instruction clears it.
+  disarmMarker?: () => void;
   // Sound hook (SFX id, see audio/sfx.ts). PanelScene and OverviewScreen call it once with SFX.CLICK when a
   // button is pressed ($5756/$5948 request id 4; release routines $57FA/$59C8 are silent). PanelScene stays silent while a
   // number entry is open ($5110 never reaches $5756). Absent = silent.

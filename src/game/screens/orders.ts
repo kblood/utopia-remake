@@ -7,7 +7,7 @@
 import { COLOR } from "../../data/gamefont.js";
 import { loadBuiltinSprites } from "../../data/sprites.js";
 import type { SpriteSet } from "../../data/sprites.js";
-import type { Screen } from "../../gfx/screen.js";
+import { Screen } from "../../gfx/screen.js";
 import { SHIP_ORDER, type EnemySystem } from "../enemies.js";
 import { orderGroup, stopUnit, type GroupOrder, type Pick } from "../orders.js";
 import type { Ship } from "../sim-ships.js";
@@ -76,6 +76,33 @@ function readRects(ui: Ui, address: number, count: number): Rect[] {
   });
 }
 
+// Text the window drew on the displayed bitmap and has not erased. The original redraws no background between messages: it erases
+// a fixed number of byte columns and six rows (`$51E6`), so what a longer earlier text left outside them stays visible until the
+// window closes. Holds the lit pixels only; the window frame is redrawn below them.
+const NO_INK = 0xff;
+class Ink {
+  private readonly layer = new Screen();
+
+  constructor(private readonly ui: Ui) {
+    this.layer.pixels.fill(NO_INK);
+  }
+
+  erase(x: number, y: number, widthBytes: number): void {
+    for (let row = y; row < y + 6; row++) {
+      for (let col = 0; col < widthBytes * 8; col++) this.layer.set((x & ~7) + col, row, NO_INK);
+    }
+  }
+
+  text(bytes: ArrayLike<number>, x: number, y: number): void {
+    this.ui.text(this.layer, bytes, x, y, COLOR.highlight);
+  }
+
+  draw(screen: Screen): void {
+    const from = this.layer.pixels;
+    for (let i = 0; i < from.length; i++) if (from[i] !== NO_INK) screen.pixels[i] = from[i];
+  }
+}
+
 // $F174: the last number typed in a tank window stays for the next one (the original never clears it).
 const lastCounts = new WeakMap<World, number>();
 
@@ -87,9 +114,11 @@ abstract class OrderScreen extends PanelScene {
   protected readonly pins: ({ x: number; y: number } | null)[];
   protected pin = NO_PIN; // $F172
   protected readonly frontKnown: boolean;
+  protected readonly ink: Ink;
 
   constructor(ctx: ScreenContext, ui: Ui, window: number, labels: number, pinRects: number, buttons: number) {
     super(ctx, ui.readWindow(window), buttons, ui);
+    this.ink = new Ink(ui);
     this.labelList = ui.readLabels(labels);
     this.sprites = loadBuiltinSprites(ctx.disk);
     this.rects = readRects(ui, pinRects, PIN_COUNT);
@@ -141,9 +170,10 @@ abstract class OrderScreen extends PanelScene {
 
 // ---- ship window $DA94 ---------------------------------------------------------------------------------------------
 
+const NOTE = { x: 64, y: 145 } as const;
+
 class ShipScreen extends OrderScreen {
   private order = 0;
-  private note: { index: number; pin?: number } | null = null;
 
   // $F173, starts as the ship's mode, so leaving at once repeats what the ship is doing. Every change is also written
   // to the shared order byte (order-byte.ts), which the ship yard reads after this window closes.
@@ -164,6 +194,13 @@ class ShipScreen extends OrderScreen {
   ) {
     super(ctx, ui, IMG.shipWindow, IMG.shipLabels, IMG.shipPins, IMG.shipButtons);
     this.cmd = ship.mode;
+    if (!this.anyPin) this.ink.text(ui.strings.get(STR.noPins), NOTE.x, NOTE.y); // $DBB2
+  }
+
+  // $DDE4 / $DEA2: 21 byte columns by 6 rows are erased before each note.
+  private note(text: number[]): void {
+    this.ink.erase(NOTE.x, NOTE.y, 0x15);
+    this.ink.text(text, NOTE.x, NOTE.y);
   }
 
   protected drawContent(screen: Screen): void {
@@ -179,15 +216,8 @@ class ShipScreen extends OrderScreen {
       if (ship.fuel === 0) ui.str(screen, STR.noFuel, 193, 82, COLOR.highlight);
       else if (ship.fuel <= 0x32) ui.str(screen, STR.lowFuel, 193, 82, COLOR.highlight);
     }
-    if (!this.anyPin) {
-      if (!this.note) ui.str(screen, STR.noPins, 64, 145, COLOR.highlight);
-    } else {
-      this.drawPins(screen);
-    }
-    if (this.note) {
-      const text = this.note.pin !== undefined ? this.pinText(this.note.index, this.note.pin) : ui.strings.get(this.note.index);
-      ui.text(screen, text, 64, 145, COLOR.highlight);
-    }
+    this.drawPins(screen);
+    this.ink.draw(screen);
     ui.str(screen, STR.order + (this.cmd >= 7 ? this.cmd - 2 : this.cmd), 100, 105, COLOR.highlight);
   }
 
@@ -195,7 +225,7 @@ class ShipScreen extends OrderScreen {
     const n = this.pinAt();
     if (n < 0) return;
     this.pin = n;
-    this.note = { index: STR.pinChosen, pin: n };
+    this.note(this.pinText(STR.pinChosen, n));
     // A pin keeps a hover order a hover (3) and makes everything else a go-and-land (2).
     this.cmd = this.cmd === SHIP_ORDER.hover || this.cmd === SHIP_ORDER.goHover ? SHIP_ORDER.goHover : SHIP_ORDER.goLand;
   }
@@ -222,7 +252,7 @@ class ShipScreen extends OrderScreen {
           message = STR.padChosen;
         }
       }
-      this.note = { index: message };
+      this.note(this.ctx.strings.get(message));
     }
     return "running";
   }
@@ -244,7 +274,6 @@ const TANK = { none: 0, front: 5, nearTank: 6, nearPin: 7, single: 9 } as const;
 
 class TankScreen extends OrderScreen {
   private current: number = TANK.none;
-  private lines: [number[], number[]] | null = null; // the two message lines at x 56 ($CA3E)
   private asking = false; // the "how many" prompt is shown
   private entry: NumberEntry | null = null;
   private count: number;
@@ -268,6 +297,7 @@ class TankScreen extends OrderScreen {
     super(ctx, ui, IMG.tankWindow, IMG.tankLabels, IMG.tankPins, IMG.tankButtons);
     this.count = lastCounts.get(ctx.world) ?? 0;
     this.mode = TANK.none; // $C5E6: the window clears the order byte when it opens
+    if (!this.anyPin) this.ink.text(ui.strings.get(STR.noPins), 80, 102); // $C640
   }
 
   protected override get modal(): boolean {
@@ -279,24 +309,20 @@ class TankScreen extends OrderScreen {
     this.labels(screen, this.labelList);
     const s = this.state;
     ui.numbers(screen, [this.unit.tech, this.unit.hp, 8 + 2 * s.byte(TECH_LEVEL), s.word(TANK_COUNT)], 168, 44, 2, COLOR.highlight);
-    if (!this.anyPin) {
-      if (!this.lines) ui.str(screen, STR.noPins, 80, 102, COLOR.highlight);
-    } else {
-      this.drawPins(screen);
-    }
-    if (this.lines) {
-      ui.text(screen, this.lines[0], 56, 102, COLOR.highlight);
-      if (this.lines[1].length) ui.text(screen, this.lines[1], 56, 111, COLOR.highlight);
-    }
+    this.drawPins(screen);
+    this.ink.draw(screen);
     if (this.asking) {
-      ui.str(screen, STR.howMany, 80, 125, COLOR.highlight);
-      if (this.entry) this.entry.draw(ui, screen);
+      // $C620 set the text colour to the highlight for the whole window, so the count is typed in it ($5110 -> $539E).
+      if (this.entry) this.entry.draw(ui, screen, COLOR.highlight);
       else ui.text(screen, Array.from(String(this.count), (c) => c.charCodeAt(0)), 176, 125, COLOR.highlight);
     }
   }
 
   private setLines(first: number[], second: number[] = []): void {
-    this.lines = [first, second];
+    // $CA3E: three rows of 18 byte columns from x 56 (x 56..199) are erased, then the two lines are drawn.
+    for (const y of [102, 111, 125]) this.ink.erase(56, y, 0x12);
+    this.ink.text(first, 56, 102);
+    this.ink.text(second, 56, 111);
     this.asking = false;
     this.entry = null;
   }
@@ -304,6 +330,8 @@ class TankScreen extends OrderScreen {
   // $C814-$C876: after the two message lines the count is asked for.
   private ask(): void {
     this.asking = true;
+    this.ink.erase(80, 125, 0x12); // $C832-$C83A (`$539E`)
+    this.ink.text(this.ctx.strings.get(STR.howMany), 80, 125);
     this.entry = new NumberEntry(176, 125, 2, 4);
   }
 
@@ -350,7 +378,9 @@ class TankScreen extends OrderScreen {
     if (index === ICON_FRONT) {
       if (!this.frontKnown) return "running";
       this.mode = TANK.front;
-      this.setLines(strings.get(STR.frontA), strings.get(STR.frontB));
+      // $C79E takes the first byte of string $56 as a placeholder offset in every language and draws from the next one, although this
+      // path patches nothing: the French and German texts have no such byte and lose their first letter, as in the original.
+      this.setLines(strings.get(STR.frontA), strings.patched(STR.frontB, []));
       this.ask();
     } else if (index === ICON_HOVER || index === ICON_LAND) {
       if (this.pin === NO_PIN) {

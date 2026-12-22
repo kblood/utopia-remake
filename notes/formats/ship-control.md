@@ -59,10 +59,20 @@ tank for "go to pin" / "near this tank", from the pin cell for "near the pin") g
 N = 0 does nothing; N greater than the number of tanks means all. Button 8 stops the tank (`$C8DC`: no target, zero speed and offsets);
 button 5 (front) needs `$13EE6` bit 7.
 
+Text details (STATIC, Disk.1, 2026-12-22; no emulator run; `test/window-input.mjs` 2d'):
+
+- The windows erase a fixed strip before each text and redraw no background, so the end of a longer earlier text stays until the window closes. Tank window
+  `$CA3E`: 18 byte columns from x 56 (x 56-199), six rows each at y 102, 111 and 125. Ship note `$DDE4`/`$DEA2`: 21 byte columns from x 64 (x 64-231), six rows at y 145; the
+  Italian "only the Explorer" note (`$D5`) has a second line below that strip, which stays. The remake keeps the drawn text in a layer (`Ink`, `orders.ts`).
+- `$C79E` skips the first byte of string `$56` in every language, but only the English and Italian strings start with an offset byte: French and German lose their first letter.
+- `$C620` sets the highlight colour for the whole tank window, and the count entry `$5110` draws in it.
+
 ## 5. Ship-completed notification and hit sounds [V]
 
 When the yard finishes a ship (`$4060`, effect "launch") the original runs a loop at `$4128` that plays **four button-click sounds**, 11 frames
-apart, while the yard flashes (port: `MapScene.playClicks`, `SFX.CLICK`, `LAUNCH_CLICKS = 4`, `CLICK_FRAMES = 11`). The launch sound (`$E1A2`) belongs
+apart, while the yard flashes (port: `MapScene.launchWait`, `SFX.CLICK`, `LAUNCH_CLICKS = 4`, `CLICK_FRAMES = 11`). The loop waits for its
+11 VBLs inside the monthly work, once per finished ship (`$ACBE`), so movement, drawing and input stop for 44 VBLs per ship while the VBL countdowns run on;
+a click made in that time is lost (STATIC 2026-12-22, `test/map-loop.mjs`). The launch sound (`$E1A2`) belongs
 to the missile launcher (`EnemySystem.launchMissile`, `SFX.LAUNCH`), not to the yard. The hit sound on a weapon hit is hooked in `enemies.ts` at the four hit sites
 (own fire, guns, kamikaze/bomb hits, missile hits).
 

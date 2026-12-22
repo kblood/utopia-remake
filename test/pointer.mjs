@@ -1,11 +1,12 @@
 // Pointer graphics are decoded from the player's Disk.1 at runtime. Synthetic checks cover the descriptor and masked
-// 5-plane blit; local-data checks compare the arrow and map-cell hover descriptors in the supplied image.
+// 5-plane blit; local-data checks decode the arrow descriptor in the supplied image. Over a map cell
+// `$2FBA` draws no pointer at all (test/map-loop.mjs checks `MapScene.pointerHidden`), so there is no hover graphic to compare.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const { readPointer, drawPointer, POINTER_ARROW, POINTER_CELL_HOVER } = await import("../dist/gfx/pointer.js");
+const { readPointer, drawPointer, POINTER_ARROW } = await import("../dist/gfx/pointer.js");
 const { mapPointerPoint } = await import("../dist/game/pointer-input.js");
 const { Screen } = await import("../dist/gfx/screen.js");
 let failed = 0;
@@ -62,11 +63,8 @@ const disk1 = path.join(root, "original", "utopia-whdload", "Disk.1");
 if (fs.existsSync(disk1)) {
   const disk = new Uint8Array(fs.readFileSync(disk1));
   const arrow = readPointer(disk, POINTER_ARROW);
-  const hover = readPointer(disk, POINTER_CELL_HOVER);
   const opaqueCount = (p) => p.opaque.reduce((sum, value) => sum + value, 0);
-  const same = arrow.rows === hover.rows && arrow.index.every((v, i) => v === hover.index[i]) && arrow.opaque.every((v, i) => v === hover.opaque[i]);
-  check("local Disk.1 pointer descriptors decode to nonempty graphics", arrow.rows > 0 && hover.rows > 0 && opaqueCount(arrow) > 0 && opaqueCount(hover) > 0, `arrow=${arrow.rows} rows hover=${hover.rows} rows`);
-  check("local arrow and map-cell hover graphics are distinct descriptors", !same && POINTER_ARROW !== POINTER_CELL_HOVER);
+  check("local Disk.1 arrow descriptor decodes to a nonempty graphic", arrow.rows > 0 && opaqueCount(arrow) > 0, `arrow=${arrow.rows} rows`);
 } else {
   console.log("pointer local Disk.1 checks skipped: original/utopia-whdload/Disk.1 not found");
 }

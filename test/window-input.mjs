@@ -309,6 +309,93 @@ for (const [name, tile, x, y] of [["fuel tank", 0x3f, 12, 10], ["power storage",
   check("tank: its release runs the exit button and closes", frame(tank, { at: buttonAt(EXIT_BUTTON) }) === "close");
 }
 
+// ---- 2d'. order windows: text left by an earlier message, the count's colour, the pointer and the key cell ---------------
+{
+  const { Screen } = await import("../dist/gfx/screen.js");
+  const { COLOR } = await import("../dist/data/gamefont.js");
+  const shot = (scene) => { const s = new Screen(); scene.draw(s); return s.pixels; };
+  const objectsWith = (pins) => ({ units: { units: [], order() {} }, enemies: { padPending: () => false, commandShip: () => null }, markerCell: (n) => (n <= pins ? { x: 10, y: 10 } : null) });
+  const click = (scene, p) => { frame(scene, { left: true, at: p }); return frame(scene, { at: p }); };
+
+  ["English", "French", "German", "Italian"].forEach((language, l) => {
+    const { state, ctx } = fresh(() => {});
+    state.setByte(0x13ee6, 0x80);
+    const table = new GameStrings(disk1, l);
+    const lctx = { ...ctx, strings: table, objects: objectsWith(0) };
+    // Ship note ($DDE4): 21 byte columns from x 64 are erased, so what an earlier text drew from x 232 on stays.
+    const window = createOrderScreen(lctx, { kind: "ship", ship: { mode: 0, cls: 1, tech: 0, hp: 0, fuel: 100, x: 0, y: 0 } });
+    frame(window);
+    const opened = shot(window); // the "no pins" text
+    click(window, buttonAt(8)); // a refusal note over it
+    const noted = shot(window);
+    let lost = 0, left = 0;
+    for (let y = 145; y < 151; y++) for (let x = 64; x < 320; x++) {
+      if (opened[y * 320 + x] === noted[y * 320 + x]) continue;
+      if (x < 232) left++;
+      else if (opened[y * 320 + x] === COLOR.highlight) lost++;
+    }
+    check(`${language}: a ship note replaces x 64..231 and erases nothing to the right of it`, left > 0 && lost === 0);
+
+    // Tank window: the second front line starts at the byte after the first one ($C79E).
+    const lines = [];
+    const tank = createOrderScreen(lctx, { kind: "tank", unit: { x: 33, y: 20, tech: 0, hp: 0 } });
+    frame(tank);
+    const text = tank.ink.text.bind(tank.ink);
+    tank.ink.text = (bytes, x, y) => { lines.push([Array.from(bytes).join(), x, y].join("|")); text(bytes, x, y); };
+    click(tank, buttonAt(5));
+    const at = (table.data[0x56 * 2] << 8) | table.data[0x56 * 2 + 1];
+    const want = Array.from(table.data.subarray(at + 1, table.data.indexOf(0, at + 1))).join();
+    check(`${language}: the tank window draws string $56 without its first byte`, lines.includes(`${want}|56|111`));
+  });
+  {
+    // Tank window ($CA3E erases x 56..199): the German text for "no pin chosen" runs past x 199; the lines drawn after it leave that end.
+    const { state, ctx } = fresh(() => {});
+    state.setByte(0x13ee6, 0x80);
+    const window = createOrderScreen({ ...ctx, strings: new GameStrings(disk1, 2), objects: objectsWith(1) }, { kind: "tank", unit: { x: 33, y: 20, tech: 0, hp: 0 } });
+    frame(window);
+    const right = (px) => { const out = []; for (let y = 102; y < 108; y++) for (let x = 200; x < 320; x++) out.push(px[y * 320 + x]); return out.join(); };
+    const empty = right(shot(window));
+    click(window, buttonAt(6)); // near this tank, with no pin chosen
+    const long = right(shot(window));
+    click(window, { x: ui.image.word(0xee1e) + 8, y: ui.image.word(0xee1e + 4) + 8 }); // pin 1: a shorter line
+    check("German: the end of the long tank line stays under the next one", long !== empty && right(shot(window)) === long);
+  }
+  {
+    // The Italian $D5 note breaks into two lines; the next note erases six rows only, so the second line stays.
+    const { ctx } = fresh(() => {});
+    const window = createOrderScreen({ ...ctx, strings: new GameStrings(disk1, 3), objects: objectsWith(1) }, { kind: "ship", ship: { mode: 0, cls: 1, tech: 0, hp: 0, fuel: 100, x: 0, y: 0 } });
+    frame(window);
+    const second = () => { const px = shot(window); let n = 0; for (let y = 151; y < 162; y++) for (let x = 64; x < 232; x++) if (px[y * 320 + x] === COLOR.highlight) n++; return n; };
+    const none = second();
+    click(window, buttonAt(7)); // land
+    click(window, buttonAt(8)); // only the Explorer builds a pad
+    const two = second();
+    click(window, PIN_CENTRE(0)); // the pin note
+    check("Italian: the second line of the Explorer note stays under the next note", two > none && second() === two, `${none} ${two} ${second()}`);
+  }
+  {
+    const { state, ctx } = fresh(() => {});
+    state.setByte(0x13ee6, 0x80);
+    const tank = createOrderScreen({ ...ctx, objects: objectsWith(0) }, { kind: "tank", unit: { x: 33, y: 20, tech: 0, hp: 0 } });
+    frame(tank);
+    check("tank: the pointer shows before the entry opens", tank.pointerHidden === false);
+    click(tank, buttonAt(5));
+    const input = (keys) => ({ leftButton: false, rightButton: false, pointerX: 0, pointerY: 0, keys });
+    check("tank: no pointer while a number is typed ($5130)", tank.pointerHidden === true);
+    const typed = input(["8", "8"]);
+    const before = shot(tank);
+    tank.update(typed);
+    const after = shot(tank);
+    const gained = (colour) => { let n = 0; for (let y = 125; y < 131; y++) for (let x = 176; x < 192; x++) if (after[y * 320 + x] === colour && before[y * 320 + x] !== colour) n++; return n; };
+    check("tank: the count is typed in the highlight colour", gained(COLOR.highlight) > 0 && gained(COLOR.text) === 0, `${gained(COLOR.highlight)} / ${gained(COLOR.text)}`);
+    check("tank: the entry takes the keys", typed.keys.length === 0);
+    tank.update(input(["Enter"]));
+    const later = input(["2"]);
+    tank.update(later);
+    check("tank: after the entry a key stays in the cell for the map ($161A0)", later.keys.join() === "2" && tank.pointerHidden === false);
+  }
+}
+
 // ---- 2e. building windows on the traced loops (building-screens.md 3.3-3.8) ---------------------------------------------
 // Each window: Escape and a right press alone change nothing; the exit button (9) leaves on its release; the action
 // button (8) acts on its release; the other buttons are blank. A latched press is run wherever the pointer is when the
@@ -623,6 +710,9 @@ const releaseAt = (scene, p) => frame(scene, { at: p });
     check("market: selecting item 0 (button 2) leaves nothing", press(scene, 2) === "running" && releaseAt(scene, buttonAt(2)) === "running" && scene.selected === 0);
     state.setLong(TRADE.supply, 0); // item 0 has no supply: buy is refused and held
     check("market: buy with no supply is refused and holds the window", press(scene, 1) === "running" && releaseAt(scene, buttonAt(1)) === "running" && scene.wait > 0);
+    const heldKey = { leftButton: false, rightButton: false, pointerX: 0, pointerY: 0, keys: ["F1"] };
+    scene.update(heldKey);
+    check("market: the result pause hides the pointer and reads no key", scene.pointerHidden === true && heldKey.keys.join() === "F1");
     check("market: during the hold the exit press does nothing", press(scene, 9) === "running" && releaseAt(scene, buttonAt(9)) === "running");
     for (let i = 0; i < 80; i++) frame(scene);
     check("market: after the hold the exit button leaves", scene.wait === 0 && press(scene, 9) === "running" && releaseAt(scene, buttonAt(9)) === "close");

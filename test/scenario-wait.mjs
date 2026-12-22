@@ -1,10 +1,7 @@
-// Icon 2's second-press wait and the held press that can pick a row (src/game/game.ts `awaitScenarioPress`, `waitForScenarioPress`;
-// src/game/menu.ts `MenuOptions.pressPending`; notes/formats/game-proper.md, "Opening click and the held press").
-// Static trace (Disk.1, raw bytes): `$8632` calls `$855A`, which prints `$13B` (string 315, "Insert scenario disk in internal drive and
-// click mouse button..") and waits in `$2E48` (`btst.b #6,$bfe001`, a raw poll for the left button DOWN: no latch, no `$50B2`, no
-// right-button read). The list opens after that press. The loop's first `$50B2` then sees a press still held (the icon release cleared
-// the latch) and `$7FCE` picks the row under the press on its release. A press released before that first poll picks nothing.
-// The remake's list setup has no measured duration, so "the first poll" is the page's first update: an update approximation.
+// Icon 2 (scenario list) and the press that picks a row (src/game/game.ts `openScenarioList`; notes/formats/game-proper.md, "Opening click").
+// Disk.1's own code asks for the scenario disk first (`$855A`: `$13B`, then a left press in `$2E48`), but the WHDLoad 1.2 slave
+// overwrites that call at `$8632` with its own check, which asks nothing. OBSERVED in the running original (capture-harness.md section 12):
+// the icon's release opens the list with `$13D`, and the next row release picks. The release that opens the list picks nothing.
 // Real Game.update clicks throughout. Needs the user's own Disk.1 / Disk.2 in original/utopia-whdload (read-only); skipped when missing.
 
 import fs from "node:fs";
@@ -28,7 +25,7 @@ globalThis.localStorage = {
 
 const { GameStrings } = await import("../dist/data/gamestrings.js");
 const { Game } = await import("../dist/game/game.js");
-const { DISK_BUTTON, DISK_LIST_GEOMETRY, DISK_MENU_BUTTONS, INFO_LIFETIME_FRAMES, SCENARIO_LOADED_STRING, SCENARIO_OPEN_STRING, SCENARIO_WAIT_STRING } = await import("../dist/game/disk-menu.js");
+const { DISK_BUTTON, DISK_LIST_GEOMETRY, DISK_MENU_BUTTONS, INFO_LIFETIME_FRAMES, SCENARIO_LOADED_STRING, SCENARIO_OPEN_STRING } = await import("../dist/game/disk-menu.js");
 
 const disk1 = new Uint8Array(fs.readFileSync(d1));
 const disk2 = new Uint8Array(fs.readFileSync(d2));
@@ -83,90 +80,57 @@ const tapRow = (row) => {
 const menu = () => game.diskMenu;
 const diskPrompt = () => (menu() ? menu().shownPrompt.join() : "no disk menu");
 const pagePrompt = () => (menu() ? menu().promptCodes?.join() ?? "none" : "no disk menu");
-const WAIT_PROMPT = `${SCENARIO_WAIT_STRING},0`; // "315,0"
 const OPEN_PROMPT = strings.get(SCENARIO_OPEN_STRING).join(); // $13D: the list prompt when the page opens ($865A)
 const PICK_PROMPT = strings.get(SCENARIO_LOADED_STRING).join(); // the page prompt shows the message codes ($8B, string 139)
-const onWait = () => game.stage === "disk" && menu() !== null && !menu().listOpen && game.heldScene === null && diskPrompt() === WAIT_PROMPT;
 const onPage = () => game.stage === "scenario" && menu() !== null && menu().listKind === "scenario";
 
-// ---- 1. The icon's release opens the wait, not the list; prompt transitions --------------------------------------------------------
+// ---- 1. The icon's release opens the list, with no prompt for the disk and no second click -----------------------------------------
 game = newGame();
 idle();
 check("before icon 2 the disk menu has no prompt line (0,0)", diskPrompt() === "0,0", `prompt ${diskPrompt()}`);
-iconClick();
-check("icon 2's release prints $13B on the disk menu's prompt and opens no list (the wait)", onWait(), `stage ${game.stage} prompt ${diskPrompt()}`);
-check("the wait's prompt string is the traced $13B (string 315)", SCENARIO_WAIT_STRING === 0x13b);
+const [cx, cy] = centre(DISK_BUTTON.scenario);
+frame(true, cx, cy);
+check("icon 2's press alone opens nothing", game.stage === "disk" && !menu().listOpen);
+frame(false, cx, cy);
+check("icon 2's release opens the scenario list at once with $13D (no $13B, no second press)", onPage() && game.heldScene === null && game.menu === null && pagePrompt() === OPEN_PROMPT, `stage ${game.stage} prompt ${diskPrompt()}`);
 
 // ---- 2. Opening click cannot select: icon pressed, dragged and released over row 2 ---------------------------------------------
 game = newGame();
 idle();
-const [cx, cy] = centre(DISK_BUTTON.scenario);
-frame(true, cx, cy);
 frame(true, cx, cy);
 frame(true, ROW_X, rowY(2));
 frame(false, ROW_X, rowY(2));
-check("the icon's press dragged over row 2 and released there: the wait is shown, nothing is held or picked", onWait(), `stage ${game.stage} prompt ${diskPrompt()}`);
-for (let i = 0; i < 10; i++) idle();
-check("ten idle frames of the wait pick nothing and keep the $13B line", onWait(), `stage ${game.stage} prompt ${diskPrompt()}`);
-// The wait ignores the right button (`$2E48` reads only the left one): no remake submenu, nothing changes.
+check("the icon's press dragged over row 2 and released there opens the list and picks nothing", onPage() && game.heldScene === null && pagePrompt() === OPEN_PROMPT);
+for (let i = 0; i < 10; i++) frame(false, ROW_X, rowY(2));
+check("ten idle frames over the row pick nothing", onPage() && game.heldScene === null && pagePrompt() === OPEN_PROMPT);
 frame(false, 0, 0, true);
 idle();
-check("a right click during the wait is not read: still waiting on $13B, no remake submenu", onWait() && game.menu === null, `stage ${game.stage}`);
+check("a right click leaves the list as it is: no remake submenu", onPage() && game.menu === null && pagePrompt() === OPEN_PROMPT);
 
-// ---- 3. Post-open held press selects on release: a second press opens the list, held at its first poll, picks on release ----------
-game = newGame();
-iconClick();
-frame(true, ROW_X, rowY(2)); // the second press: its edge opens the page (the press is not yet read by the list)
-check("the second press opens the scenario list on the disk picture with nothing picked yet", onPage() && game.heldScene === null && game.menu === null);
-check("the list's prompt is $13D while the press is pending (the list prompt, no $13B or $8B line)", pagePrompt() === OPEN_PROMPT, `prompt ${pagePrompt()}`);
-frame(true, ROW_X, rowY(2)); // the page's first poll: still held over row 2, so row 2 is armed
-check("held through the first poll over row 2: still nothing picked (the release picks)", game.stage === "scenario" && game.heldScene === null);
-frame(false, ROW_X, rowY(2));
-check("the release picks scenario 2 (row 2): held index 2, the list stays open", onPage() && game.heldScene?.index === 2, `held ${game.heldScene?.index}`);
-check("after the pick the list shows the $8B prompt", pagePrompt() === PICK_PROMPT, `prompt ${pagePrompt()}`);
-
-// ---- 4. The row is the one under the press at the first poll, not the one under the release -------------------------------------
+// ---- 3. A row is picked on the release, and it is the row under the press ----------------------------------------------------------
 game = newGame();
 iconClick();
 frame(true, ROW_X, rowY(2));
-frame(true, ROW_X, rowY(2));
+check("a press on row 2 picks nothing yet", onPage() && game.heldScene === null);
 frame(true, ROW_X, rowY(5));
 frame(false, ROW_X, rowY(5));
-check("held over row 2 at the first poll, released over row 5: scenario 2 is picked, not row 5", game.heldScene?.index === 2, `held ${game.heldScene?.index}`);
-
-// The press that is held at the first poll with the pointer off the rows arms nothing; moving onto a row before the release picks nothing.
+check("released over row 5: the pressed row 2 is picked, the list stays open with $8B", onPage() && game.heldScene?.index === 2 && pagePrompt() === PICK_PROMPT, `held ${game.heldScene?.index}`);
 game = newGame();
 iconClick();
 frame(true, 0, 0);
-frame(true, 0, 0);
-frame(true, ROW_X, rowY(4));
 frame(false, ROW_X, rowY(4));
-check("a press off the rows at the first poll arms nothing: a later move onto row 4 and the release pick nothing", onPage() && game.heldScene === null, `held ${game.heldScene?.index}`);
+check("a press off the rows arms nothing: a release over row 4 picks nothing", onPage() && game.heldScene === null, `held ${game.heldScene?.index}`);
 
-// ---- 5. A press released before the first poll picks nothing (the already-released click), and the page then works normally ---------
-game = newGame();
-iconClick();
-frame(true, ROW_X, rowY(2)); // the press opens the page
-frame(false, ROW_X, rowY(2)); // released before the page's first poll
-check("a press released before the first list poll picks nothing (no held scene, still on the list)", onPage() && game.heldScene === null && pagePrompt() === OPEN_PROMPT, `held ${game.heldScene?.index}`);
-for (let i = 0; i < 10; i++) idle();
-check("the list keeps picking nothing without a new press", onPage() && game.heldScene === null);
-tapRow(3);
-check("a later fresh click on row 3 picks scenario 3 (the list is live)", game.heldScene?.index === 3 && pagePrompt() === PICK_PROMPT, `held ${game.heldScene?.index}`);
-
-// ---- 6. Result lines still count down during the wait (the wait runs no update of the disk menu, so it ticks the countdown itself) -
+// ---- 4. Result lines keep counting down while the list is open ------------------------------------------------------------------
 game = newGame();
 game.diskMenu.printRemakeNote("REMAKE: TEST LINE");
-check("a result line is printed on the disk menu before icon 2", game.diskMenu.infoFramesLeft === INFO_LIFETIME_FRAMES && game.diskMenu.shownInfo[1] === -1);
 iconClick();
-let waited = 0;
-while (game.diskMenu !== null && game.diskMenu.infoFramesLeft > 0 && waited < INFO_LIFETIME_FRAMES + 5) {
-  idle();
-  waited++;
-}
-check("the result line expires while the wait runs (still waiting on $13B, no list)", onWait() && game.diskMenu.infoFramesLeft === 0 && game.diskMenu.shownInfo.join() === "0,0", `waited ${waited} left ${game.diskMenu?.infoFramesLeft}`);
+const left = game.diskMenu.infoFramesLeft;
+check("a result line printed before icon 2 is still up when the list opens", left > 0 && left < INFO_LIFETIME_FRAMES && game.diskMenu.shownInfo[1] === -1, `left ${left}`);
+for (let i = 0; i < left; i++) idle();
+check("it expires while the list is open", onPage() && game.diskMenu.infoFramesLeft === 0 && game.diskMenu.shownInfo.join() === "0,0");
 
-// ---- 7. Last-selection EXIT: after picks on the open list, EXIT enters the last pick, once ---------------------------------------
+// ---- 5. Last-selection EXIT: after picks on the open list, EXIT enters the last pick, once ---------------------------------------
 game = newGame();
 iconClick();
 frame(true, ROW_X, rowY(1));
@@ -180,5 +144,5 @@ iconClick(DISK_BUTTON.exit); // icon 5 (`$802C`) leaves the list directly: the l
 check("EXIT (icon 5) enters the LAST selection (scenario 2) once: stage map, nothing held, the list gone", game.stage === "map" && game.scenario === 2 && game.heldScene === null && game.diskMenu === null && game.map === heldMap, `stage ${game.stage} scenario ${game.scenario}`);
 check("the replaced scenario (1) never runs: the entered scene has its single immediate pass", heldMap.loop.passes === 1 && heldMap.loop.immediatePassPending === false, `passes ${heldMap.loop.passes}`);
 
-console.log(failed === 0 ? "all scenario wait checks passed" : `${failed} scenario wait check(s) FAILED`);
+console.log(failed === 0 ? "all scenario opening checks passed" : `${failed} scenario opening check(s) FAILED`);
 process.exit(failed === 0 ? 0 : 1);

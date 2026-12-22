@@ -141,6 +141,19 @@ check("trade opens the market in the same pass; any other second window is an er
   throwsCode(() => lib.groupInput([poll(0, 10), ...session("trade", 10).slice(0, 2), ...session("market", 20)], 0, 1), "input-tape");
 });
 
+check("one day's work can raise several dialogs; all their frozen frames leave the pass", () => {
+  const dialog = (kind, a, b) => [{ ev: "screen-open", pass: 0, frame: a, kind }, { ev: "freeze", pass: 0, frame: a }, { ev: "thaw", pass: 0, frame: b }, { ev: "screen-exit", pass: 0, frame: b }];
+  const passes = lib.groupInput([...dialog("logfull", 10, 30), ...dialog("offer", 31, 71), poll(0, 74)], 0, 1);
+  assert.deepEqual(passes.get(0).screens.map((s) => s.kind), ["logfull", "offer"]);
+  assert.equal(lib.sessionFrames(passes, [{ pass: 0, frame: 8 }, { pass: 1, frame: 74 }]).get(0), 14); // 74 - 20 - 40
+  throwsCode(() => lib.groupInput([...dialog("offer", 10, 30), ...dialog("f1", 31, 71), poll(0, 74)], 0, 1), "input-tape");
+});
+
+check("the overview and the council room may load their picture before the freeze", () => {
+  for (const kind of ["overview", "council"]) assert.deepEqual(lib.menuSlack({ kind, freeze: 119, thaw: 160 }, 105, 162), { before: 14, after: 2 });
+  throwsCode(() => lib.menuSlack({ kind: "f1", freeze: 119, thaw: 160 }, 105, 162), "input-tape");
+});
+
 check("the intelligence window thaws between its pages and before it returns", () => {
   const e = (ev, frame, rest = {}) => ({ ev, pass: 0, frame, ...rest });
   const [s] = lib.groupInput([poll(0, 10), e("screen-open", 10, { kind: "intel" }), e("freeze", 11), e("thaw", 50), e("freeze", 53), e("thaw", 90), e("screen-exit", 91)], 0, 1).get(0).screens;

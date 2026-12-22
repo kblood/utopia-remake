@@ -59,6 +59,16 @@ export class MousePoll {
     this.repeated = false;
   }
 
+  /** `$1596A` sets the press latch in the map loop; the map passes its latch in before each poll. */
+  setLatch(on: boolean): void {
+    this.latch = on;
+  }
+
+  /** `$158BA`: only the map loop clears bit 6 after its right-button action, so a button still held is a new event on the next poll. */
+  clearRight(): void {
+    this.rightHeld = false;
+  }
+
   /** One `$50B2` call on the buttons as they are now. Returns true for an event (`d0 = 0`), false for none (`d0 = -1`). */
   poll(left: boolean, right: boolean): boolean {
     this.repeated = false;

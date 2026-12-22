@@ -393,9 +393,8 @@ const openDisk = () => { game.openDiskMenu(); idle(); }; // on the map, the disk
   check("the release picks row 4 (scenario 3); the page stays open, no load page and no map", game.stage === "scenario" && game.heldScene?.index === 3 && game.diskMenu?.listKind === "scenario" && game.map === null && game.diskMenu?.listKind === "scenario");
 }
 
-// ---- 11. Icon 2's release opens the wait, not the list (STATIC, notes/formats/game-proper.md, "Opening click and the held press"): the
-//         icon acts on its release, so the release over row 4 picks nothing and prints `$13B` (string 315) on the disk menu. The next press
-//         opens the page; that press held through the page's first poll arms row 4, and its release picks row 4.
+// ---- 11. Icon 2's release opens the list (OBSERVED, notes/formats/capture-harness.md section 12): released over row 4 it picks nothing;
+//         a new press on row 4 picks on its release.
 {
   game = bootGame(null);
   idle();
@@ -406,16 +405,13 @@ const openDisk = () => { game.openDiskMenu(); idle(); }; // on the map, the disk
   frame(true, cx, cy);
   frame(true, 100, rowAt(3));
   frame(false, 100, rowAt(3));
-  check("icon 2 pressed and released over row 4: no list, no held scene, the disk menu shows the $13B wait line", game.stage === "disk" && game.menu === null && game.heldScene === null && game.map === null && game.diskMenu.shownPrompt.join() === "315,0");
+  const open = () => game.stage === "scenario" && game.menu === null && game.map === null && game.diskMenu?.listKind === "scenario";
+  check("icon 2 pressed and released over row 4: the list is open with $13D and nothing is held", open() && game.heldScene === null && game.diskMenu.shownPrompt.join() === `${0x13d},0`);
   idle();
-  idle();
-  check("idle frames during the wait pick nothing and keep the $13B line", game.stage === "disk" && game.heldScene === null && game.diskMenu.shownPrompt.join() === "315,0");
   frame(true, 100, rowAt(3));
-  check("a fresh press on row 4 opens the page (the press pending), the disk menu's prompt is cleared, nothing picked yet", game.stage === "scenario" && game.diskMenu?.listKind === "scenario" && game.heldScene === null && game.diskMenu?.listKind === "scenario");
-  frame(true, 100, rowAt(3));
-  check("the press still held at the page's first poll picks nothing by itself", game.stage === "scenario" && game.heldScene === null);
+  check("a fresh press on row 4 picks nothing by itself", open() && game.heldScene === null);
   frame(false, 100, rowAt(3));
-  check("the release picks row 4 (scenario 3); the page stays open, no map", game.stage === "scenario" && game.heldScene?.index === 3 && game.diskMenu?.listKind === "scenario" && game.map === null && game.diskMenu?.listKind === "scenario");
+  check("the release picks row 4 (scenario 3); the list stays open, no map", open() && game.heldScene?.index === 3);
 }
 
 console.log(failed === 0 ? "all boot menu checks passed" : `${failed} boot menu check(s) FAILED`);

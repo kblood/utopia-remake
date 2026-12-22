@@ -124,6 +124,10 @@ export class TradeScreen extends PanelScene {
     return "close";
   }
 
+  override get pointerHidden(): boolean {
+    return this.child ? this.child.pointerHidden === true : super.pointerHidden;
+  }
+
   override update(input: Input): "running" | "close" {
     if (this.child) return this.child.update(input);
     return super.update(input);
@@ -290,6 +294,10 @@ export class MarketScreen extends PanelScene {
     return this.entry !== null || this.wait > 0;
   }
 
+  protected override get readsKeys(): boolean {
+    return this.entry !== null;
+  }
+
   // $D182: no item selected, ask for one.
   private reset(): void {
     this.selected = -1;
@@ -319,7 +327,7 @@ export class MarketScreen extends PanelScene {
   override update(input: Input): "running" | "close" {
     if (this.wait > 0) {
       this.pointer.update(input);
-      if (input.keys) input.keys.length = 0;
+      // `$D33C` reads no key: one pressed here stays in the batch.
       if (--this.wait === 0) this.reset();
       return "running";
     }

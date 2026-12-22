@@ -71,7 +71,7 @@ export function parseSnapshot(json, what) {
 const SNAPSHOT_STEP = /^(snap|file|invasion):/;
 const INPUT_STEP = /^(move|click|rclick|press|release|cell|over|type|key)(:|$)/;
 /** Steps that write into the original's RAM (tools/copperline/staging.py). */
-const STAGING_STEP = /^(poke|tank|ship|pin|gun|launcher|invention|spawn|wave):/;
+const STAGING_STEP = /^(poke|tank|ship|pin|gun|launcher|building|invention|spawn|wave):/;
 
 /**
  * For every snapshot-producing step of a run: how many input steps ran before it. Two snapshots with the same number have no
@@ -172,7 +172,8 @@ export function groupInput(rows, from, to, { gameOverPass = null } = {}) {
       else p.menu.closed = true;
     } else if (row.ev === "screen-open") {
       if (p.menu || (open && !open.closed)) bad("a window opened over another one");
-      if (open && !(open.kind === "trade" && row.kind === "market")) bad(`a second window in one pass (${open.kind}, then ${row.kind})`);
+      const dialogs = open && DIALOGS.includes(open.kind) && DIALOGS.includes(row.kind); // one day's work can raise several
+      if (open && !dialogs && !(open.kind === "trade" && row.kind === "market")) bad(`a second window in one pass (${open.kind}, then ${row.kind})`);
       p.screens.push({ kind: row.kind, id: row.id ?? null, events: [], entries: [], closed: false, freeze: null, thaw: null, innerThaw: null, between: 0 });
     } else if (row.ev === "screen" || row.ev === "typed" || row.ev === "entry" || row.ev === "screen-exit") {
       if (!open || open.closed) bad(`a ${row.ev} row without an open window`);
@@ -222,9 +223,11 @@ export function groupInput(rows, from, to, { gameOverPass = null } = {}) {
  * build-menu session: there the remake's own menu-exit delay stands for `after`. Zero for a tape without freeze / thaw rows.
  */
 export function menuSlack(menu, pollFrame, nextTopFrame) {
+  // The overview and the council room unpack their picture before they set the freeze bit (12 and 14 VBLs seen).
+  const most = menu.kind === "overview" || menu.kind === "council" ? 40 : 8;
   if (menu.freeze === null && menu.thaw === null) return { before: 0, after: 0 };
   const before = menu.freeze - pollFrame, after = nextTopFrame - menu.thaw;
-  if (menu.freeze === null || menu.thaw === null || !(before >= 0 && before <= 8) || !(after >= 0 && after <= 8)) {
+  if (menu.freeze === null || menu.thaw === null || !(before >= 0 && before <= most) || !(after >= 0 && after <= 8)) {
     throw new CompareError("input-tape", `freeze ${menu.freeze} / thaw ${menu.thaw} do not fit the pass (poll ${pollFrame}, next pass top ${nextTopFrame})`);
   }
   return { before, after };
@@ -241,9 +244,11 @@ export function sessionFrames(passes, passTops, gameOverPass = null) {
   const frame = new Map(passTops.map((t) => [t.pass, t.frame]));
   const out = new Map();
   for (const p of passes.values()) {
-    const dialog = p.screens.find((session) => DIALOGS.includes(session.kind));
-    if (dialog && p.pass !== gameOverPass) out.set(p.pass, frame.get(p.pass + 1) - (dialog.thaw - dialog.freeze));
-    else if (dialog) out.set(p.pass, dialog.freeze);
+    const dialogs = p.screens.filter((session) => DIALOGS.includes(session.kind));
+    const over = p.pass === gameOverPass ? dialogs.pop() : null; // the last one: it never closed
+    const frozen = dialogs.reduce((n, session) => n + session.thaw - session.freeze, 0);
+    if (over) out.set(p.pass, over.freeze - frozen);
+    else if (dialogs.length) out.set(p.pass, frame.get(p.pass + 1) - frozen);
     else if (p.menu || p.screen) out.set(p.pass, p.poll.frame);
   }
   return out;

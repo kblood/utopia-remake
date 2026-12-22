@@ -419,6 +419,24 @@ const differs = (a, b2) => a.some((v, i) => v !== b2[i]);
   check("teleporter: an unplaced pin cannot be selected", !differs(withPins, drawn(scene)));
   click(scene, rect(2).x, rect(2).y);
   check("teleporter: selecting a pin shows its number", differs(withPins, drawn(scene)));
+  {
+    // `$CC7C`: a pick erases only x 64..207 before it prints, so what an earlier number has right of that stays (OBSERVED, capture-harness.md 12).
+    const all = { units, pin: (n) => ({ x: 60 + n, y: 30 }) };
+    const strip = (...picks) => {
+      const s = b.createBuildingScreen(ctx, x, 20, all);
+      for (const n of picks) click(s, rect(n).x, rect(n).y);
+      const p = drawn(s);
+      const cut = (from, to) => { const out = []; for (let y = 102; y < 108; y++) for (let q = from; q < to; q++) out.push(p[y * 320 + q]); return out; };
+      return { field: cut(64, 208), right: cut(208, 216) };
+    };
+    const blank = strip(), single = Array.from({ length: 8 }, (_, n) => strip(n));
+    const wide = single.findIndex((s) => s.right.join() !== blank.right.join());
+    const other = single.findIndex((s) => s.right.join() !== single[wide]?.right.join());
+    const both = strip(wide, other);
+    check("teleporter: some number reaches past the erased field (x 208..)", wide >= 0 && other >= 0);
+    check("teleporter: a second pick replaces the number inside the field", both.field.join() === single[other].field.join());
+    check("teleporter: the earlier number's pixels right of the field stay", both.right.every((v, i) => v === (single[other].right[i] !== blank.right[i] ? single[other].right[i] : single[wide].right[i])) && both.right.join() !== single[other].right.join());
+  }
   const spare = units.units.length;
   check("teleporter: confirming closes", clickButton(scene, 8) === "close");
   const to = 30 * W + 60;

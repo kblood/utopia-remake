@@ -154,7 +154,7 @@ const scenarioCount = new Game(disk1, disk2, null, null).records.length;
   game.strings = strings;
   game.bootMenuOpen = false;
   game.openDiskMenu();
-  game.openScenarioList(false); // the remake submenu's NEW SCENARIO route: the list on the disk picture, nothing pending
+  game.openScenarioList(); // the remake submenu's NEW SCENARIO route: the list on the disk picture, nothing pending
   const input = (leftButton) => ({ leftButton, rightButton: false, pointerX: 100, pointerY: 36, keys: [] }); // row 0 of the list ($20 + 9 n)
   game.update(input(false)); // release ignored while the menu is opening
   game.update(input(true)); // press on the first row: the pick waits for the release (the original's `$2E52` after `$7FCE`)
